@@ -56,7 +56,13 @@ function validRole(value: unknown): value is RoleTemplate {
 async function readManifest(directory: string): Promise<Manifest | null> {
   try {
     const data = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json'), 'utf8')) as Manifest
-    return data.version === 2 && Array.isArray(data.roles) && data.roles.length <= 400 && data.roles.length > 0 && data.roles.every(validRole) ? data : null
+    if (!(data.version === 2 && Array.isArray(data.roles) && data.roles.length <= 400 && data.roles.length > 0)) return null
+    // 兼容旧缓存：v0.1.3 及更早写的 manifest 里，官方接口来的角色没标 kind，
+    // 导致这些角色走错坐标分支永远认不出。这里读入时就补上（非 legacy 的 160×188 官方图）。
+    for (const role of data.roles) {
+      if (role.kind === undefined && !(role.file ?? '').startsWith('legacy-')) role.kind = 'character'
+    }
+    return data.roles.every(validRole) ? data : null
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') throw error
     return null
@@ -124,7 +130,12 @@ async function writeCache(file: string, contents: Uint8Array): Promise<void> {
 async function createManifest(directory: string, warnings: string[], budget: AbortSignal, previous?: Manifest | null): Promise<Manifest> {
   const config = JSON.parse((await download(CONFIG_URL, MAX_METADATA, { 'x-rpc-lang': 'zh-cn', 'x-rpc-currencywar-tourn': 'tourn' }, budget)).toString('utf8'))
   if (config.retcode !== 0 || !Array.isArray(config.data?.role_list)) throw new Error('公开角色配置无法读取')
-  const roles: RoleTemplate[] = config.data.role_list.map((role: RoleTemplate) => ({ id: String(role.id), name: role.name, icon: role.icon })).filter(validRole)
+  // 关键：官方接口返回的都是 160×188 结算卡立绘，必须标 kind='character'。
+  // 否则 prepare() 会走 legacy 分支（普通缩放映射），采样点全部错位，
+  // 导致该角色永远匹配不上（实测绯英 loss 0.05+，而同名旧模板的 loss 0.01）。
+  const roles: RoleTemplate[] = config.data.role_list
+    .map((role: RoleTemplate) => ({ id: String(role.id), name: role.name, icon: role.icon, kind: 'character' as const }))
+    .filter(validRole)
   if (roles.length < 20) throw new Error('公开角色配置不完整')
 
   // 4.7 起官方 ID 改成「角色id+赛季号」(1508→150302)，同一个角色可能同时出现在两个名单里，

@@ -43,11 +43,22 @@ function prepare(reference: PortraitReference): PreparedReference | null {
   let sum = 0, sumSquares = 0
   for (let y = 5; y < 29; y++) for (let x = 4; x < 27; x++) {
     if (x >= 21 && y < 19) continue // “试用”红标与前后台标记覆盖角落，不属于角色画稿。
-    // 旧公开256×256角色小图与官方160×188结算卡使用同一画稿，按固定画稿坐标对齐。
-    const sx = reference.kind === 'character' ? (((x + 0.5) * 160 / WIDTH + 20) / 0.725) : (x + 0.5) * reference.image.width / WIDTH - 0.5
-    const sy = reference.kind === 'character' ? (((y + 0.5) * 188 / HEIGHT + 4) / 0.725) : (y + 0.5) * reference.image.height / HEIGHT - 0.5
-    const spanX = reference.kind === 'character' ? 160 / WIDTH / 0.725 : reference.image.width / WIDTH
-    const spanY = reference.kind === 'character' ? 188 / HEIGHT / 0.725 : reference.image.height / HEIGHT
+    /*
+     * 坐标映射：模板图直接缩放到 32×38 网格。
+     *
+     * 历史坑：曾经对 kind='character' 用了一套额外公式
+     *   sx = ((x+0.5)*160/32 + 20) / 0.725
+     * 本意是适配「旧 256×256 小图 → 官方 160×188 结算卡」的画稿偏移，
+     * 但该公式在 160 宽图上算出 x 上限 210（超出图宽 160），
+     * 导致约 40% 采样点越界取到透明像素，特征向量掺入大量 0，
+     * 这些角色永远匹配不上（实测绯英 loss 0.05+，隔壁同构图角色却能到 0.014）。
+     *
+     * 现在官方接口和 legacy 补充的都是同尺寸立绘，统一用普通缩放即可。
+     */
+    const sx = (x + 0.5) * reference.image.width / WIDTH - 0.5
+    const sy = (y + 0.5) * reference.image.height / HEIGHT - 0.5
+    const spanX = reference.image.width / WIDTH
+    const spanY = reference.image.height / HEIGHT
     if (sampleArea(reference.image, sx, sy, spanX, spanY, 3) < 220) continue
     const r = sampleArea(reference.image, sx, sy, spanX, spanY, 0), g = sampleArea(reference.image, sx, sy, spanX, spanY, 1), b = sampleArea(reference.image, sx, sy, spanX, spanY, 2)
     const light = r * 0.299 + g * 0.587 + b * 0.114
@@ -108,9 +119,14 @@ function findCandidate(image: PortraitPixels, slot: Ribbon, references: Prepared
       if (score.loss < (byName.get(reference.name)?.loss ?? Infinity)) byName.set(reference.name, { id: reference.id, name: reference.name, ...score })
     }
   }
+  // 关键：同名模板（官方改 ID 后新旧两条并存，如「绯英」1505 / 150502）必须合并成一个候选。
+  // 否则它们互相把 margin 压到 < 0.007，reliable() 判定失败，角色就永远认不出来。
   const ranked = [...byName.values()].sort((a, b) => a.loss - b.loss)
   if (!ranked.length) return null
-  return { ...ranked[0], margin: (ranked[1]?.loss ?? 1) - ranked[0].loss }
+  const best = ranked[0]
+  // margin 只和「不同名字」的第二名比，同名的不算竞争关系
+  const runnerUp = ranked.find((item) => item.name !== best.name)
+  return { ...best, margin: (runnerUp?.loss ?? 1) - best.loss }
 }
 
 function reliable(candidate: Candidate | null): candidate is Candidate {

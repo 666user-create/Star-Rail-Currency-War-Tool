@@ -36,7 +36,7 @@ export default function App() {
           <span>安静模式</span>
           <span className="tray-switch" data-on={state.quietMode ? '1' : '0'} aria-hidden="true"><i /></span>
         </button>
-        <button className="tray-item" onClick={() => act('open-panel')}>战绩与待确认记录</button>
+        <button className="tray-item" onClick={() => act('open-panel')}>战绩面板</button>
         <button className="tray-item" onClick={() => act('open-settings')}>设置</button>
         <div className="tray-sep" />
         <button className="tray-item danger" onClick={() => act('quit')}>退出</button>

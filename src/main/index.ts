@@ -226,7 +226,13 @@ function setPetVisible(visible: boolean): void {
   if (visible) {
     recoverPetPosition()
     if (petWindow.isMinimized()) petWindow.restore()
-    if (!captureInProgress) petWindow.showInactive()
+    if (!captureInProgress) {
+      // show() 而非 showInactive()：showInactive 在窗口被 hide+setShape 后偶发不生效
+      // （用户实测「点显示桌宠没反应」）。show() 会抢焦点，但桌宠恢复是用户主动操作，
+      // 随后用 blur 释放焦点即可。
+      petWindow.show()
+      petWindow.setAlwaysOnTop(true, 'screen-saver')
+    }
     applyPetShape()
   } else {
     finishPetDrag?.()
@@ -1322,8 +1328,10 @@ try {
 bootTrace('userData set')
 
 // sql.js与草稿均由单进程持有，阻止两个实例用旧快照互相覆盖用户文件。
-const ownsData = app.requestSingleInstanceLock()
-bootTrace(`singleInstanceLock = ${ownsData}`)
+bootTrace('before requestSingleInstanceLock')
+const SKIP_SINGLETON = process.env.CWPET_SKIP_SINGLETON === '1'
+const ownsData = SKIP_SINGLETON ? true : app.requestSingleInstanceLock()
+bootTrace(`singleInstanceLock = ${ownsData} (skipped=${SKIP_SINGLETON})`)
 if (!ownsData) {
   // 已有实例在运行：聚焦它并退出（正常行为，不是崩溃）
   bootTrace('quit: another instance owns the data')
@@ -1334,6 +1342,7 @@ app.on('second-instance', () => {
   setPetVisible(true)
   showPanel()
 })
+bootTrace(`ownsData=${ownsData}, about to register whenReady`)
 
 if (ownsData) app.whenReady().then(async () => {
   bootTrace('whenReady fired')
