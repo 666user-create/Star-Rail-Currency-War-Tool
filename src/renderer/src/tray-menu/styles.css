@@ -10,7 +10,9 @@
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; user-select: none; }
 
-.tray-root { position: relative; width: 100vw; height: 100vh; padding: 6px; }
+/* 窗口尺寸 = 卡片尺寸：不留 padding，
+   否则卡片会在窗口内偏移，弹窗看起来离托盘图标更远 */
+.tray-root { position: relative; width: 100vw; height: 100vh; padding: 0; }
 
 /* 点击空白处关闭菜单的透明遮罩 */
 .tray-scrim {

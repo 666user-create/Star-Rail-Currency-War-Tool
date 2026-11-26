@@ -17,6 +17,8 @@ export class TrayMenuController {
   private window: BrowserWindow | null = null
   private state: TrayMenuState = { petHidden: false, quietMode: false, recording: false }
   private trayBounds: Electron.Rectangle | null = null
+  /** 上次量到的卡片真实高度；0 表示还没量过。 */
+  private measuredHeight = 0
 
   constructor(
     private readonly preload: string,
@@ -38,10 +40,42 @@ export class TrayMenuController {
     try { this.trayBounds = tray.getBounds() } catch { this.trayBounds = null }
     if (!this.window || this.window.isDestroyed()) this.create()
     if (!this.window) return
+    // resizable:false 下窗口最小尺寸 = 创建尺寸（176），只有内容更长时才需要放大。
+    if (this.measuredHeight > 176) this.window.setSize(210, this.measuredHeight, false)
     this.applyBounds()
     this.window.webContents.send('tray:state', this.state)
     this.window.showInactive()
     this.window.focus()
+    // 渲染完成后校准一次：广告位刚好等于内容高度，卡片才会紧贴托盘图标。
+    void this.fitToContent()
+  }
+
+  /** 把卡片量到的真实高度记下来，下次弹出直接按这个尺寸摆位，避免先弹再缩的抖动。 */
+  private async fitToContent(): Promise<void> {
+    const win = this.window
+    if (!win || win.isDestroyed()) return
+    // React 渲染是异步的，首次量可能还是空的；最多重试几轮（总时长约 600ms）。
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 80 : 100))
+      if (!this.window || this.window.isDestroyed()) return
+      try {
+        const measured: unknown = await this.window.webContents.executeJavaScript(
+          `(() => { const el = document.querySelector('.tray-card'); return el ? el.getBoundingClientRect().height : 0 })()`
+        )
+        const cardHeight = typeof measured === 'number' ? measured : 0
+        if (!Number.isFinite(cardHeight) || cardHeight <= 0) continue
+        // .tray-root 已无 padding，窗口高度 = 卡片高度
+        const target = Math.ceil(cardHeight)
+        this.measuredHeight = target
+        const { width, height } = this.window.getBounds()
+        // resizable:false 下只能变大不能变小（创建尺寸即最小尺寸），
+        // 所以只有内容比当前窗口更高时才需要放大。
+        if (target <= height) return
+        this.window.setSize(width, target, false)
+        this.applyBounds()
+        return
+      } catch { return /* 量不到就保持默认尺寸，功能不受影响 */ }
+    }
   }
 
   hide(): void {
@@ -55,7 +89,13 @@ export class TrayMenuController {
   private create(): void {
     this.window = new BrowserWindow({
       width: 210,
-      height: 226,
+      /*
+       * 重要：resizable:false 时 Electron 会把「创建时尺寸」当成最小尺寸锁死，
+       * 之后 setSize 只能变大不能变小（实测创建 191 后 setSize(210,176) 仍返回 192）。
+       * 所以这里就按菜单实际内容给初始高度（5 项 + 分隔线 ≈ 176px），
+       * fitToContent 只在内容更长时把它放大，不会出现「窗口比卡片高、菜单离图标远」。
+       */
+      height: 176,
       show: false,
       frame: false,
       resizable: false,
@@ -88,13 +128,16 @@ export class TrayMenuController {
         : screen.getCursorScreenPoint()
     )
     const area = display.workArea
+    // .tray-root 自带 6px padding，卡片与实际窗口边缘已有这圈透明留白；
+    // 这里只再补 2px 让卡片贴住图标，避免「padding + 额外间距」叠加成明显空隙。
+    const GAP = 2
     let x: number
     let y: number
     if (anchor && anchor.width > 0) {
       // 任务栏在下方：菜单向上弹；在上方：向下弹
       const trayCenterX = anchor.x + anchor.width / 2
       x = Math.round(trayCenterX - width + anchor.width / 2)
-      y = anchor.y > area.y + area.height / 2 ? anchor.y - height - 6 : anchor.y + anchor.height + 6
+      y = anchor.y > area.y + area.height / 2 ? anchor.y - height - GAP : anchor.y + anchor.height + GAP
     } else {
       const cursor = screen.getCursorScreenPoint()
       x = Math.round(cursor.x - width + 12)
