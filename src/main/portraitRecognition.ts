@@ -53,41 +53,15 @@ function validRole(value: unknown): value is RoleTemplate {
     (role.file === undefined || /^(?:legacy-)?\d{3,8}\.png$/.test(role.file))
 }
 
-/*
- * 官方角色库的名字纠错表（id → 正确名字）。
- *
- * 背景：米哈游的活动配置接口会把部分角色的 id 和名字配错，
- * 导致工具按官方名显示时张冠李戴。实测例子（2026-11 赛季）：
- *   1415 / 141502 两个 id 的图标都是「绯英」（粉发+蓝花饰+紫眼+精灵耳），
- *   但官方名字写的是「昔涟」。玩家在游戏里看到的是绯英，工具却显示昔涟。
- *
- * 这类错配只能靠人工核对纠正；只改名字、不动图，
- * 保证模板与游戏内立绘一致（图上画的是谁就标谁）。
- */
-const ROLE_NAME_FIXES: Record<string, string> = {
-  '1415': '绯英',
-  '141502': '绯英'
-}
-
-/** 对单个角色套用名字纠错。 */
-function applyNameFix(role: RoleTemplate): RoleTemplate {
-  const fixed = ROLE_NAME_FIXES[role.id]
-  return fixed && fixed !== role.name ? { ...role, name: fixed, kind: role.kind ?? 'character' } : role
-}
-
 async function readManifest(directory: string): Promise<Manifest | null> {
   try {
     const data = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json'), 'utf8')) as Manifest
     if (!(data.version === 2 && Array.isArray(data.roles) && data.roles.length <= 400 && data.roles.length > 0)) return null
     // 兼容旧缓存：v0.1.3 及更早写的 manifest 里，官方接口来的角色没标 kind，
     // 导致这些角色走错坐标分支永远认不出。这里读入时就补上（非 legacy 的 160×188 官方图）。
-    // 同时套用名字纠错表。
-    data.roles = data.roles.map((role) => {
-      const patched = role.kind === undefined && !(role.file ?? '').startsWith('legacy-')
-        ? { ...role, kind: 'character' as const }
-        : role
-      return applyNameFix(patched)
-    })
+    for (const role of data.roles) {
+      if (role.kind === undefined && !(role.file ?? '').startsWith('legacy-')) role.kind = 'character'
+    }
     return data.roles.every(validRole) ? data : null
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') throw error
@@ -160,7 +134,7 @@ async function createManifest(directory: string, warnings: string[], budget: Abo
   // 否则 prepare() 会走 legacy 分支（普通缩放映射），采样点全部错位，
   // 导致该角色永远匹配不上（实测绯英 loss 0.05+，而同名旧模板的 loss 0.01）。
   const roles: RoleTemplate[] = config.data.role_list
-    .map((role: RoleTemplate) => applyNameFix({ id: String(role.id), name: role.name, icon: role.icon, kind: 'character' as const }))
+    .map((role: RoleTemplate) => ({ id: String(role.id), name: role.name, icon: role.icon, kind: 'character' as const }))
     .filter(validRole)
   if (roles.length < 20) throw new Error('公开角色配置不完整')
 
