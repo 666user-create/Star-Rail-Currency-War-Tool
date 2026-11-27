@@ -156,7 +156,19 @@ function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegion
   const bonds = lines.find((line) => /羁绊(?:信息|资讯)|Bond[Il]nformation/i.test(line.text))
   const investment = lines.find((line) => /投资环境|[Il]nvestmentEnvironment/i.test(line.text))
   const hp = lines.find((line) => /小队生命值|SquadHP/i.test(line.text))
-  const right = hp?.x != null ? Math.min(document.width, hp.x + hp.width + hp.height * 0.7) : document.width * 0.92
+  /*
+   * 识别区域右边界。
+   *
+   * 历史坑：原来只按「小队生命值」文字推算（hp.x + hp.width + hp.height * 0.7），
+   * 实测只会到画面 78%~79% 附近，而阵容满 8-9 人时会排到 83%+。
+   * 结果最右边的头像被裁掉：id=535/536/542 三把阵容 9-10 人，
+   * 最右的「不死途」没被识别，却出现了「巡海游侠」羁绊，
+   * 而巡海游侠只能由不死途开 → 数据自相矛盾。
+   *
+   * 现在取「hp 推算值」和「画面 92%」的较大者，保证整排头像都在区域内。
+   */
+  const hpRight = hp?.x != null ? hp.x + hp.width + hp.height * 0.7 : 0
+  const right = Math.min(document.width, Math.max(hpRight, document.width * 0.92))
   const region = (x: number, y: number, r: number, b: number): ImageRegion | undefined => {
     const left = Math.max(0, x), top = Math.max(0, y)
     const endX = Math.min(document.width, r), endY = Math.min(document.height, b)
@@ -165,8 +177,23 @@ function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegion
   }
   const vision: VisionRegions = {}
   if (lineup?.x != null && lineup.y != null && investment?.y != null) {
-    vision.lineup = region(lineup.x - document.width * 0.005, lineup.y + lineup.height + document.height * 0.008,
-      right, investment.y - document.height * 0.008)
+    /*
+     * 阵容区域下边界。
+     *
+     * 历史坑：原来直接用「投资环境」文字位置（investment.y）当底边，
+     * 实测这个区域高度只够一排头像。阵容满 10 人时游戏会折成两排显示，
+     * 第二排（通常是「试用」角色）落在区域外，识别结果就少 1~3 人。
+     * 例：id=92 库内 11 人，旧区域只认出 9 个，漏了丹恒•饮月/丹恒•腾荒。
+     *
+     * 现在把底边推到至少「阵容标题下方 35% 屏高」，
+     * 覆盖两排头像（实测两排底部到画面 65% 左右，投资环境标题在 74%）。
+     * 仍然要求「投资环境」存在 —— 它是判断这块区域是结算布局的关键锚点。
+     */
+    const top = lineup.y + lineup.height + document.height * 0.008
+    const byInvestment = investment.y - document.height * 0.008
+    const byRows = lineup.y + document.height * 0.35
+    const bottom = Math.min(document.height, Math.max(byInvestment, byRows))
+    vision.lineup = region(lineup.x - document.width * 0.005, top, right, bottom)
   }
   if (bonds?.x != null && bonds.y != null && lineup?.y != null) {
     vision.bonds = region(bonds.x - document.width * 0.005, bonds.y + bonds.height + document.height * 0.006,

@@ -109,12 +109,13 @@ export class TrayMenuController {
     this.loadPage(this.window, 'tray-menu')
     this.window.on('blur', () => this.hide())
     this.window.on('closed', () => { this.window = null })
+    // 菜单项点击（ipc-message）只负责关菜单。
+    // 具体动作统一交给主进程的 ipcMain.on('tray:action') 处理 ——
+    // 之前这里也调了一次 onAction，导致 toggle-pet 被执行两遍
+    // （先收起又立刻显示回来，用户看到的就是「点收起反而弹出来」）。
     this.window.webContents.on('ipc-message', (_event, channel, ...args) => {
       if (channel !== 'tray:action') return
-      const action = String(args[0] ?? '')
-      if (action === 'close') { this.hide(); return }
-      this.hide()
-      this.onAction(action)
+      if (String(args[0] ?? '') === 'close') this.hide()
     })
   }
 

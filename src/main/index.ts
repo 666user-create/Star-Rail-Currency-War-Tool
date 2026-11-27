@@ -219,9 +219,22 @@ function publishPetVisibility(): void {
   updateTrayMenu()
 }
 
-function setPetVisible(visible: boolean): void {
+/**
+ * 桌宠显隐的第二个参数：保住用户意愿。
+ *
+ * 问题背景（用户实测）：点「暂时收起桌宠」后桌宠又自己冒出来。
+ * 原因是若干自动流程（结束计时、可见性自愈、second-instance）会直接调
+ * setPetVisible(true)，把用户的收起操作覆盖掉。
+ *
+ * 现在区分两类调用：
+ *   - 用户主动操作（菜单/托盘）→ 允许改 petHidden
+ *   - 自动流程 → 只在「用户没有收起」时才显示；用户收起了就一律不打扰
+ */
+function setPetVisible(visible: boolean, byUser = false): void {
   if (!petWindow || petWindow.isDestroyed()) return
   if (!visible && (!petTray || petTray.isDestroyed())) return // 必须保留可恢复入口。
+  // 用户主动收起了桌宠：自动流程不允许把它再弹出来，必须等用户自己点「显示桌宠」。
+  if (visible && petHidden && !byUser) return
   petHidden = !visible
   if (visible) {
     recoverPetPosition()
@@ -302,7 +315,7 @@ function createTray(): void {
   petTray = new Tray(createTrayIcon())
   // 自绘托盘菜单（替代 Windows 原生白底菜单）
   trayMenu = new TrayMenuController(preloadPath(), loadPage, onTrayMenuAction)
-  petTray.on('double-click', () => setPetVisible(true))
+  petTray.on('double-click', () => setPetVisible(true, true))
   // 左键/右键都弹出菜单（原生菜单被替换为自绘窗口）
   petTray.on('click', () => trayMenu?.show(petTray!))
   petTray.on('right-click', () => trayMenu?.show(petTray!))
@@ -311,7 +324,7 @@ function createTray(): void {
 
 /** 处理自绘托盘菜单发出的动作。 */
 function onTrayMenuAction(action: string): void {
-  if (action === 'toggle-pet') { setPetVisible(petHidden); return }
+  if (action === 'toggle-pet') { setPetVisible(petHidden, true); return }
   if (action === 'toggle-quiet') {
     try { updateSettings({ quietMode: !settings.quietMode }) } catch (error) { console.error('[tray]', error); updateTrayMenu() }
     return
@@ -1154,8 +1167,9 @@ function setupIpc(): void {
     // 只接受托盘菜单窗口自己的消息
     const sender = event.sender
     if (!sender || sender.isDestroyed() || sender.getURL().includes('tray-menu') === false) return
+    // 点任何菜单项都先收起菜单（与原生菜单行为一致）
+    trayMenu?.hide()
     if (action !== 'close') onTrayMenuAction(action)
-    else trayMenu?.hide()
   })
   ipcMain.handle('settings:set', (_e, patch: Partial<AppSettings>) => updateSettings(patch))
   // 选择截图目录（设置页用）：返回选中路径，用户取消返回 null
@@ -1169,8 +1183,8 @@ function setupIpc(): void {
   // 当前实际生效的截图目录（设置页展示用）
   ipcMain.handle('settings:screenshot-dir', () => screenshotDirectory())
   ipcMain.handle('pet:visibility', () => petIsVisible())
-  ipcMain.on('pet:hide', (event) => { if (event.sender === petWindow?.webContents) setPetVisible(false) })
-  ipcMain.on('pet:show', () => setPetVisible(true))
+  ipcMain.on('pet:hide', (event) => { if (event.sender === petWindow?.webContents) setPetVisible(false, true) })
+  ipcMain.on('pet:show', () => setPetVisible(true, true))
 
   // 官方素材形象：assets/pet/sprite.png（不入 git，release/本地分发），存在即返回 data URL
   let spriteCache: string | null | undefined
