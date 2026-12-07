@@ -550,8 +550,8 @@ function HourClock({ buckets, matches }: { buckets: HourBucket[]; matches: Match
 
   const hourResults = new Map<number, { wins: number; losses: number }>()
   for (const m of matches) {
-    if (!m.endedAt) continue
-    const h = new Date(m.endedAt).getHours()
+    if (m.startedAt == null) continue
+    const h = new Date(m.startedAt).getHours()
     const entry = hourResults.get(h) ?? { wins: 0, losses: 0 }
     if (m.result === 'win') entry.wins++
     else if (m.result === 'loss') entry.losses++
@@ -612,7 +612,7 @@ function HourClock({ buckets, matches }: { buckets: HourBucket[]; matches: Match
   return (
     <div className="rose-wrap">
       <div className="chart-head rose-head">
-        <span className="chart-caption">24 小时活跃分布 · 按结束时刻统计</span>
+        <span className="chart-caption">24 小时活跃分布 · 按开局时刻统计</span>
         <span className="chart-meta">
           {hoveredHour != null
             ? `${activeHour}时：${activeCount}局${activeWr != null ? `（胜率 ${activeWr}%）` : ''}`
@@ -1281,13 +1281,16 @@ export default function App() {
               </div>
             </div>
             {editing ? (
-              <div className="detail-body">
+              <div className="detail-body is-editing">
                 <EditMatch match={detail} onCancel={() => setEditing(false)} onSaved={async (saved) => { setEditing(false); setDetail(saved); setNotice('修改已保存。'); await reload() }} />
+                <ScreenshotPreview key={detail.id} matchId={detail.id} />
               </div>
             ) : (
             <div className="detail-body"><div className="modal-grid">
               <div><label>结果</label><span className={`b-${detail.result}`}>{RESULT_LABEL[detail.result]}</span></div>
               <div><label>时长</label>{fmtDur(detail.durationSec)}</div>
+              <div><label>开局时间</label>{detail.startedAt != null ? fmtTime(detail.startedAt) : '未记录'}</div>
+              <div><label>入库 / 结束时间</label>{fmtTime(detail.endedAt)}</div>
               <div><label>段位变化</label>{detail.rankChange ?? '—'}</div>
               <div><label>玩法模式</label>{detail.mode === 'standard' ? '标准博弈' : detail.mode === 'overclock' ? '超频博弈' : '未知'}</div>
               <div><label>结算前段位</label>{rankWithProgress(detail.rankBefore)}</div>

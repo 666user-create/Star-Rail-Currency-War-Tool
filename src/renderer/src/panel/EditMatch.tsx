@@ -13,7 +13,7 @@ const localDateTime = (time: number): string => {
 
 type Form = {
   result: MatchResult
-  endedAt: string
+  startedAt: string
   durationUnknown: boolean
   durationMin: string
   mode: string
@@ -30,7 +30,7 @@ type Form = {
 
 const toForm = (match: Match): Form => ({
   result: match.result,
-  endedAt: localDateTime(match.endedAt),
+  startedAt: match.startedAt == null ? '' : localDateTime(match.startedAt),
   durationUnknown: match.durationSec == null,
   durationMin: match.durationSec == null ? '' : String(Math.round((match.durationSec / 60) * 10) / 10),
   mode: match.mode ?? '',
@@ -60,18 +60,20 @@ export default function EditMatch({ match, onCancel, onSaved }: {
     event.preventDefault()
     if (saving) return
     setError('')
-    const endedAt = new Date(form.endedAt).getTime()
+    const endedAt = match.endedAt
+    const startedAt = form.startedAt.trim() ? new Date(form.startedAt).getTime() : null
     const durationMin = form.durationUnknown ? null : Number(form.durationMin)
     const durationSec = durationMin === null ? null : Math.round(durationMin * 60)
     const squadHp = form.squadHp.trim() ? Number(form.squadHp) : null
     // 段位变化由用户自己填（大段间有晋级赛，血量规则算不准）
     const rankChange = form.rankChange.trim() ? Number(form.rankChange) : null
-    if (!Number.isFinite(endedAt)) { setError('请填写有效的结束时间。'); return }
+    if (form.startedAt.trim() && !Number.isFinite(startedAt)) { setError('请填写有效的开局时间，或留空。'); return }
+    if (startedAt !== null && startedAt > endedAt) { setError('开局时间不能晚于入库时间。'); return }
     if (durationSec !== null && (!form.durationMin.trim() || !Number.isFinite(durationMin as number) || (durationMin as number) < 0)) { setError('时长请填写非负分钟数，或勾选「时长未知」。'); return }
     if (rankChange !== null && !Number.isInteger(rankChange)) { setError('段位变化请填写整数；未知时留空。'); return }
     if (squadHp !== null && (!Number.isInteger(squadHp) || squadHp < 0)) { setError('队伍生命请填写非负整数；未知时留空。'); return }
     const input: DraftInput = {
-      endedAt, durationSec, result: form.result,
+      endedAt, startedAt, durationSec, result: form.result,
       mode: form.mode === 'standard' || form.mode === 'overclock' ? form.mode : null,
       rankBefore: form.rankBefore.trim() || null, rankAfter: form.rankAfter.trim() || null,
       rankChange, rating: form.rating.trim() || null, squadHp,
@@ -91,14 +93,17 @@ export default function EditMatch({ match, onCancel, onSaved }: {
     <form className="edit-match" onSubmit={submit}>
       <fieldset className="modal-grid">
         <label>结果<select value={form.result} onChange={(event) => edit('result', event.target.value as MatchResult)}>{RESULT_OPTIONS.map((option) => <option key={option} value={option}>{RESULT_LABEL[option]}</option>)}</select></label>
-        <label>结束时间<input value={form.endedAt} onChange={(event) => edit('endedAt', event.target.value)} placeholder="YYYY-MM-DDTHH:mm:ss" /></label>
+        <label>玩法模式<select value={form.mode} onChange={(event) => edit('mode', event.target.value)}><option value="">未知</option><option value="standard">标准博弈</option><option value="overclock">超频博弈</option></select></label>
+        <label className="span2">
+          开局时间（可选）
+          <input type="datetime-local" step="1" value={form.startedAt} onChange={(event) => edit('startedAt', event.target.value)} />
+        </label>
         <label className="check-field"><input type="checkbox" checked={form.durationUnknown} onChange={(event) => edit('durationUnknown', event.target.checked)} />时长未知</label>
         <label>本局时长（分钟）<input type="number" min="0" step="0.1" value={form.durationMin} disabled={form.durationUnknown} onChange={(event) => edit('durationMin', event.target.value)} placeholder="如 12.5" /></label>
-        <label>玩法模式<select value={form.mode} onChange={(event) => edit('mode', event.target.value)}><option value="">未知</option><option value="standard">标准博弈</option><option value="overclock">超频博弈</option></select></label>
         <label>段位变化<input type="number" step="1" value={form.rankChange} onChange={(event) => edit('rankChange', event.target.value)} placeholder="如 +3" /></label>
+        <label>结算评级<input value={form.rating} onChange={(event) => edit('rating', event.target.value)} placeholder="未知可留空" /></label>
         <RankPicker label="结算前段位（可选）" value={form.rankBefore} onChange={(next) => edit('rankBefore', next)} />
         <RankPicker label="结算后段位" value={form.rankAfter} onChange={(next) => edit('rankAfter', next)} />
-        <label>结算评级<input value={form.rating} onChange={(event) => edit('rating', event.target.value)} placeholder="未知可留空" /></label>
         <label>队伍生命<input type="number" min="0" step="1" value={form.squadHp} onChange={(event) => edit('squadHp', event.target.value)} placeholder="未知可留空" /></label>
         <div className="span2 season-tabs-field">
           <label>赛季</label>

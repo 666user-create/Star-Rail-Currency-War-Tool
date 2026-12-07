@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import type { DraftInput, MatchResult, RecordingDraft } from '@shared/types'
 import { SEASONS } from '@shared/seasons'
 import { RankPicker } from './RankPicker'
@@ -50,7 +50,7 @@ const localDateTime = (time: number): string => {
 
 const initialForm = (draft: RecordingDraft) => ({
   result: draft.fields.result,
-  endedAt: localDateTime(draft.endedAt),
+  startedAt: draft.startedAt == null ? '' : localDateTime(draft.startedAt),
   durationUnknown: draft.durationSec == null,
   // 时长按分钟展示输入（内部仍存秒）；有秒余数时保留小数一位，便于核对
   durationMin: draft.durationSec == null ? '' : String(Math.round((draft.durationSec / 60) * 10) / 10),
@@ -76,18 +76,19 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
   onSaved: () => Promise<void>
   onDiscarded: () => Promise<void>
 }) {
-  const [form, setForm] = useState(() => initialForm(draft))
+  const draftVersion = JSON.stringify([draft.id, draft.fields, draft.startedAt, draft.endedAt, draft.durationSec, draft.status, draft.ocrText, draft.screenshotPath])
+  const baseline = useMemo(() => initialForm(draft), [draftVersion])
+  const [form, setForm] = useState(() => baseline)
   const [operation, setOperation] = useState<'save' | 'recognize' | 'replace' | 'paste' | 'discard' | null>(null)
   const [error, setError] = useState('')
   const [imageRevision, setImageRevision] = useState(0)
   const [pendingAction, setPendingAction] = useState<DraftAction | null>(null)
   const [ocrPasteText, setOcrPasteText] = useState('')
   // 无关记录刷新不覆盖正在核对的表单；重新识别完成才更新识别字段。
-  const draftVersion = JSON.stringify([draft.id, draft.fields, draft.endedAt, draft.durationSec, draft.status, draft.ocrText, draft.screenshotPath])
-  useEffect(() => { setForm(initialForm(draft)); setPendingAction(null) }, [draftVersion])
+  useEffect(() => { setForm(baseline); setPendingAction(null) }, [baseline])
   const busy = operation !== null || draft.status !== 'review'
   const locked = busy || pendingAction !== null
-  const dirty = JSON.stringify(form) !== JSON.stringify(initialForm(draft))
+  const dirty = JSON.stringify(form) !== JSON.stringify(baseline)
   const missingFields = [
     form.result === 'suspected' && '胜负', !form.mode && '模式',
     // 结算页只显示结算后的职级，所以「结算前」不算必填
@@ -105,7 +106,6 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
     try {
       const next = kind === 'recognize' ? await window.api.recognizeDraft(draft.id) : kind === 'paste' ? await window.api.replaceDraftWithClipboard(draft.id) : await window.api.replaceDraftScreenshot(draft.id)
       onUpdate(next)
-      setForm(initialForm(next))
       setImageRevision((revision) => revision + 1)
     } catch (reason) {
       setError(errorText(reason, kind === 'recognize' ? '重新识别失败，可手动填写。' : kind === 'paste' ? '粘贴失败：剪贴板里可能没有图片，请先截图。' : '更换截图失败，请重试。'))
@@ -127,19 +127,22 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
     event.preventDefault()
     if (locked) return
     setError('')
-    const endedAt = new Date(form.endedAt).getTime()
+    // 导入草稿默认按确认入库时的当前时间入库；秒表计时草稿保留冻结结束时间
+    const endedAt = draft.startedAt == null ? Date.now() : draft.endedAt
+    const startedAt = form.startedAt.trim() ? new Date(form.startedAt).getTime() : null
     const durationMin = form.durationUnknown ? null : Number(form.durationMin)
     // 内部统一存秒；分钟输入换算成秒（允许一位小数分钟）
     const duration = durationMin === null ? null : Math.round(durationMin * 60)
     const squadHp = form.squadHp.trim() ? Number(form.squadHp) : null
     // 段位变化由用户自己填（大段间有晋级赛，血量规则算不准）
     const rankChange = form.rankChange.trim() ? Number(form.rankChange) : null
-    if (!Number.isFinite(endedAt)) { setError('请填写有效的结束时间。'); return }
+    if (form.startedAt.trim() && !Number.isFinite(startedAt)) { setError('请填写有效的开局时间，或留空。'); return }
+    if (startedAt !== null && startedAt > endedAt) { setError(draft.startedAt == null ? '开局时间不能晚于当前入库时间。' : '开局时间不能晚于本局结束时间。'); return }
     if (duration !== null && (!form.durationMin.trim() || !Number.isFinite(durationMin as number) || (durationMin as number) < 0)) { setError('时长请填写非负分钟数，或勾选「时长未知」。'); return }
     if (rankChange !== null && !Number.isInteger(rankChange)) { setError('段位变化请填写整数；未知时留空。'); return }
     if (squadHp !== null && (!Number.isInteger(squadHp) || squadHp < 0)) { setError('队伍生命请填写非负整数；未知时留空。'); return }
     const input: DraftInput = {
-      endedAt, durationSec: duration, result: form.result,
+      endedAt, startedAt, durationSec: duration, result: form.result,
       mode: form.mode === 'standard' || form.mode === 'overclock' ? form.mode : null,
       rankBefore: form.rankBefore.trim() || null, rankAfter: form.rankAfter.trim() || null,
       rankChange, rating: form.rating.trim() || null, squadHp,
@@ -192,7 +195,6 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
                   void recognizeDraftWithOcrText(draft.id, ocrPasteText)
                     .then((next) => {
                       onUpdate(next)
-                      setForm(initialForm(next))
                     })
                     .catch((reason) => setError(errorText(reason, '解析失败，可手动填写。')))
                     .finally(() => setOperation(null))
@@ -212,8 +214,11 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
           <fieldset disabled={locked} className="review-fields">
             <label>对局结果<select value={form.result} onChange={(event) => edit('result', event.target.value as MatchResult)}>{Object.entries(RESULT_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             <label>玩法模式<select value={form.mode} onChange={(event) => edit('mode', event.target.value)}><option value="">未知</option><option value="standard">标准博弈</option><option value="overclock">超频博弈</option></select></label>
-            <label className="span2">结束时间<input type="datetime-local" step="1" value={form.endedAt} onChange={(event) => edit('endedAt', event.target.value)} required /></label>
-            {draft.startedAt == null && <p className="field-hint span2 imported-time-hint">导入时间已暂填，请按实际对局时间修改。</p>}
+            <label className="span2">
+              开局时间（可选）
+              <input type="datetime-local" step="1" value={form.startedAt} onChange={(event) => edit('startedAt', event.target.value)} />
+              <span className="field-hint">默认按当前时间入库；补录离线对局时可按需填写，不填则留空。</span>
+            </label>
             <div className="span2 duration-field"><label className="check-field"><input type="checkbox" checked={form.durationUnknown} onChange={(event) => edit('durationUnknown', event.target.checked)} />时长未知</label><label>本局时长（分钟）<input type="number" min="0" step="0.1" value={form.durationMin} disabled={form.durationUnknown} onChange={(event) => edit('durationMin', event.target.value)} placeholder="如 12.5；未知时不必估算" /></label><p className="field-hint">按分钟填写；导入截图通常无法还原时长，未知时长不参与总时长和平均时长统计。</p></div>
             <RankPicker label="结算前段位（可选）" value={form.rankBefore} onChange={(next) => edit('rankBefore', next)} />
             <RankPicker label="结算后段位" value={form.rankAfter} onChange={(next) => edit('rankAfter', next)} />

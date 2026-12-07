@@ -317,3 +317,63 @@ test('缩小后核心标题漏字且缺生命栏时仍为未知页面', () => {
   assert.equal(result.pageKind, 'unknown')
   assert.deepEqual(result.fields, {})
 })
+
+test('小队生命值带心形干扰符号或 1 字微误读时仍能读出血量，neutral 过滤优先于心形黏连误读', () => {
+  const input = settlement([
+    line('小队生命直 ♥ 63', 1390, 225, 220, 24)
+  ])
+  input.regions = [
+    { kind: 'header', variant: 'header--1', lines: [line('小队生命值 8 63', 1390, 225, 220, 24)] },
+    { kind: 'header', variant: 'header-neutral', lines: [line('小队生命值 63', 1390, 225, 200, 24)] }
+  ]
+  const result = parseOcrResult(input)
+  assert.equal(result.fields.squadHp, 63)
+})
+
+test('即时结算触发晋升赛、上一页/返回货币战争、或漏读标题时仍可正确归类并接纳左栏评级', () => {
+  // 1) 无页脚但触发晋升赛 + 空间一致 -> settlement
+  const ascension = footerlessSettlement()
+  ascension.lines[0].text = '触发晋升赛'
+  const r1 = parseOcrResult(ascension)
+  assert.equal(r1.pageKind, 'settlement')
+  assert.equal(r1.fields.result, undefined)
+  assert.equal(r1.fields.squadHp, 21)
+
+  // 2) 即时结算漏读「我的阵容」或「对局胜利」，但有「羁绊信息 + 标准博弈 + 下一页」与左栏评级
+  const noisySettlement = {
+    width: 1920,
+    height: 1080,
+    text: '标准博弈\nA8 财富造物主19\n羁绊信息\n对局胜利\n下一页',
+    lines: [
+      line('对局胜利', 260, 160),
+      line('标准博弈', 220, 550),
+      line('A8 财富造物主19', 450, 552),
+      line('羁绊信息', 760, 240),
+      line('下一页', 800, 900)
+    ],
+    regions: [{ kind: 'rating', variant: 'glyph-185', lines: [line('A', 280, 340, 100, 118)] }]
+  }
+  const r2 = parseOcrResult(noisySettlement)
+  assert.equal(r2.pageKind, 'settlement')
+  assert.equal(r2.fields.mode, 'standard')
+  assert.equal(r2.fields.rating, 'A')
+
+  // 3) 历史详情截图漏读「对局胜利」但左栏有评级区域时，仍保留 rating
+  const historyWithRating = settlement([line('2026-12-3', 30, 30), line('收藏', 200, 860), line('小队生命值 63', 1390, 225)])
+  historyWithRating.lines = historyWithRating.lines.filter((e) => e.text !== '下一页' && e.text !== '对 局 胜 利')
+  historyWithRating.regions = [{ kind: 'rating', variant: 'glyph-185', lines: [line('A', 280, 340, 100, 118)] }]
+  const r3 = parseOcrResult(historyWithRating)
+  assert.equal(r3.pageKind, 'history')
+  assert.equal(r3.fields.squadHp, 63)
+  assert.equal(r3.fields.rating, 'A')
+  assert.ok(r3.vision?.rating)
+})
+
+test('支持入画奇航赛季与全段位识别', () => {
+  const input = settlement([line('入画奇航', 760, 70)])
+  input.lines[4].text = 'A4 冰 钛 5'
+  const res = parseOcrResult(input)
+  assert.equal(res.fields.season, '入画奇航')
+  assert.equal(res.fields.rankBefore, '冰钛5')
+})
+

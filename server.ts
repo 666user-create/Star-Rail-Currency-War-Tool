@@ -10,7 +10,7 @@ import { archiveDbPath, createArchive, deleteArchive, listArchives } from './src
 import { generateLocalBattleReport, type ReportScenario } from './src/main/battleReport.ts'
 import { normalizeSettings } from './src/shared/petPreferences.ts'
 import { defaultSeason } from './src/shared/seasons.ts'
-import { validateDraftInput } from './src/shared/recordingValidation.ts'
+import { resolveSubmittedStartedAt, validateDraftInput } from './src/shared/recordingValidation.ts'
 import { parseOcrResult } from './src/shared/ocrParser.ts'
 import type { AppSettings, DraftInput, Match, RecordFields, RecordingDraft } from './src/shared/types.ts'
 
@@ -119,12 +119,13 @@ app.get('/api/matches/:id', (req, res) => {
 app.put('/api/matches/:id', (req, res) => {
   try {
     const id = Number(req.params.id)
-    const { endedAt, durationSec, ...fields } = validateDraftInput(req.body as DraftInput)
+    const { endedAt, startedAt, durationSec, ...fields } = validateDraftInput(req.body as DraftInput)
+    const existingMatch = repo.byId(id)
     const match: Match = repo.update(id, {
       ...fields,
       endedAt,
       durationSec,
-      startedAt: durationSec === null ? null : endedAt - durationSec * 1000
+      startedAt: resolveSubmittedStartedAt({ endedAt, startedAt, durationSec }, existingMatch?.startedAt ?? null)
     })
     res.json(match)
   } catch (error) {
@@ -296,13 +297,13 @@ app.post('/api/drafts/:id/confirm', (req, res) => {
     }
     const draft = recordingStore.get(id)
     if (!draft) { res.status(404).json({ error: '这份草稿已处理，请刷新记录列表' }); return }
-    const { endedAt, durationSec, ...fields } = validateDraftInput(req.body as DraftInput)
+    const { endedAt, startedAt, durationSec, ...fields } = validateDraftInput(req.body as DraftInput)
     const match = repo.insert(
       {
         ...fields,
         endedAt,
         durationSec,
-        startedAt: durationSec === null ? null : endedAt - durationSec * 1000,
+        startedAt: resolveSubmittedStartedAt({ endedAt, startedAt, durationSec }, draft.startedAt),
         screenshotPath: draft.screenshotPath,
         source: draft.ocrText.trim() ? 'ocr' : 'manual',
         confidence: null

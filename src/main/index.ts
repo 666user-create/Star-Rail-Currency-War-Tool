@@ -13,7 +13,7 @@ import { resolveGameLauncher } from './gameLauncher'
 import { archiveDbPath, createArchive, deleteArchive, listArchives } from './archives'
 import { defaultSeason } from '../shared/seasons'
 import { normalizeSettings } from '../shared/petPreferences'
-import { validateDraftInput } from '../shared/recordingValidation'
+import { resolveSubmittedStartedAt, validateDraftInput } from '../shared/recordingValidation'
 import { RecordingStore } from './recordingStore'
 import { recognizeRecord } from './recognizeRecord'
 import { captureDisplay, importScreenshotBytes, importScreenshotFile, screenshotDataUrl } from './recordingCapture'
@@ -1102,8 +1102,8 @@ function setupIpc(): void {
       return saved
     }
     const draft = requireDraft(id)
-    const { endedAt, durationSec, ...fields } = validateDraftInput(input)
-    const match = repo.insert({ ...fields, endedAt, durationSec, startedAt: durationSec === null ? null : endedAt - durationSec * 1000,
+    const { endedAt, startedAt, durationSec, ...fields } = validateDraftInput(input)
+    const match = repo.insert({ ...fields, endedAt, durationSec, startedAt: resolveSubmittedStartedAt({ endedAt, startedAt, durationSec }, draft.startedAt),
       screenshotPath: draft.screenshotPath, source: draft.ocrText.trim() ? 'ocr' : 'manual', confidence: null }, id)
     // 正式记录已原子写盘后，清理失败也不能向用户谎报“未保存”；唯一键与列表过滤防重。
     try { recordingStore.remove(id) } catch (error) { console.error('[draft-cleanup]', error) }
@@ -1113,9 +1113,10 @@ function setupIpc(): void {
   })
 
   panelHandle('record:update', (id: number, input: DraftInput) => {
-    const { endedAt, durationSec, ...fields } = validateDraftInput(input)
+    const { endedAt, startedAt, durationSec, ...fields } = validateDraftInput(input)
+    const existingMatch = repo.byId(id)
     const match = repo.update(id, { ...fields, endedAt, durationSec,
-      startedAt: durationSec === null ? null : endedAt - durationSec * 1000 })
+      startedAt: resolveSubmittedStartedAt({ endedAt, startedAt, durationSec }, existingMatch?.startedAt ?? null) })
     publishRecords()
     return match
   })

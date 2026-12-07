@@ -31,6 +31,7 @@ export interface ImageRegion { x: number; y: number; width: number; height: numb
 export interface VisionRegions {
   lineup?: ImageRegion
   bonds?: ImageRegion
+  rating?: ImageRegion
 }
 export interface OcrAnalysis {
   text: string
@@ -53,7 +54,7 @@ export interface RecordingDraft {
   warnings: string[]
   error: string | null
 }
-export type DraftInput = RecordFields & { endedAt: number; durationSec: number | null }
+export type DraftInput = RecordFields & { endedAt: number; startedAt?: number | null; durationSec: number | null }
 
 export interface OverviewStats {
   total: number

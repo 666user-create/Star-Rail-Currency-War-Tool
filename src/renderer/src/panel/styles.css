@@ -295,8 +295,33 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .modal-grid span.b-win, .modal-grid span.b-loss { padding: 1px 8px; border-radius: 5px; }
 .detail-modal { width: 920px; }
 .detail-body { display: grid; grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.2fr); gap: 20px; }
+.detail-body.is-editing { grid-template-columns: minmax(340px, 1.15fr) minmax(240px, 0.85fr); }
 .detail-body .modal-grid { align-content: start; overflow-wrap: anywhere; }
 .detail-body .screenshot-preview { min-height: 320px; max-height: 530px; }
+.edit-match { display: flex; flex-direction: column; min-width: 0; }
+.edit-match .modal-grid { border: 0; padding: 0; margin: 0; min-width: 0; gap: 11px 10px; }
+.edit-match .modal-grid > label { display: flex; flex-direction: column; gap: 4px; color: #b6b9ca; font-size: 11.5px; margin-bottom: 0; }
+.edit-match .modal-grid > label.check-field { flex-direction: row; align-items: center; gap: 7px; align-self: end; padding-bottom: 7px; }
+.edit-match .modal-grid input,
+.edit-match .modal-grid select,
+.edit-match .modal-grid textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 6px;
+  padding: 7px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+}
+.edit-match .modal-grid textarea { resize: vertical; min-height: 56px; }
+.edit-match .modal-grid input:disabled { opacity: 0.45; }
+.edit-match .modal-grid input[type="checkbox"] { width: 14px; height: 14px; padding: 0; accent-color: var(--gold); }
+.edit-match .inline-error { margin-top: 10px; }
+.edit-match .review-footer { justify-content: flex-end; }
 
 /* 原图与编辑字段并排，底部保存按钮始终可见。 */
 .review-modal { width: 960px; height: 690px; display: flex; flex-direction: column; overflow: hidden; }
@@ -323,7 +348,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .review-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 10px; }
 .review-fields > label, .duration-field > label { display: flex; flex-direction: column; gap: 5px; color: #b6b9ca; font-size: 11.5px; }
 .review-fields .span2 { grid-column: span 2; }
-.review-fields .imported-time-hint { margin-top: -6px; color: var(--gold); }
+.review-fields label > .field-hint { margin-top: 1px; font-weight: 400; }
+input[type="datetime-local"] { color-scheme: dark; font-family: var(--mono); }
 .review-fields input, .review-fields select, .review-fields textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid rgba(255,255,255,0.14); border-radius: 6px; padding: 7px 8px; font: inherit; font-size: 12px; line-height: 1.45; color: var(--text); background: var(--bg); }
 .review-fields textarea { resize: vertical; min-height: 58px; }
 .review-fields input:disabled { opacity: 0.45; }
