@@ -7,11 +7,26 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
     "paths": {
       "@/*": ["./src/renderer/src/*"],
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/shared/**/*", "src/preload/**/*"]
+  "include": [
+    "server.ts",
+    "vite.config.ts",
+    "src/renderer/src/**/*",
+    "src/shared/**/*",
+    "src/main/repository.ts",
+    "src/main/recordingStore.ts",
+    "src/main/archives.ts",
+    "src/main/config.ts",
+    "src/main/battleReport.ts",
+    "src/main/atomicReplace.ts",
+    "src/main/sql-js.d.ts"
+  ]
 }

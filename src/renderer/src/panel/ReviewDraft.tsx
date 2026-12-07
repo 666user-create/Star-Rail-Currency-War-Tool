@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import type { DraftInput, MatchResult, RecordingDraft } from '@shared/types'
 import { SEASONS } from '@shared/seasons'
 import { RankPicker } from './RankPicker'
+import { recognizeDraftWithOcrText } from '../web/webApi'
 
 export const RESULT_LABEL: Record<MatchResult, string> = {
   win: '胜利', loss: '失败', suspected: '待核实'
@@ -80,6 +81,7 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
   const [error, setError] = useState('')
   const [imageRevision, setImageRevision] = useState(0)
   const [pendingAction, setPendingAction] = useState<DraftAction | null>(null)
+  const [ocrPasteText, setOcrPasteText] = useState('')
   // 无关记录刷新不覆盖正在核对的表单；重新识别完成才更新识别字段。
   const draftVersion = JSON.stringify([draft.id, draft.fields, draft.endedAt, draft.durationSec, draft.status, draft.ocrText, draft.screenshotPath])
   useEffect(() => { setForm(initialForm(draft)); setPendingAction(null) }, [draftVersion])
@@ -171,6 +173,35 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
           <p className="field-hint">重新截图前请停留在结算界面；只截鼠标所在屏幕一帧，截图时暂时隐藏本工具，不会持续监屏。</p>
           <p className="field-hint">粘贴截图、换图或重新识别会替换未保存的字段修改；请先完成操作，再手动校正。</p>
           {draft.ocrText && <details className="ocr-text"><summary>查看识别文字</summary><pre>{draft.ocrText}</pre></details>}
+          <details className="ocr-text">
+            <summary>粘贴结算/记录识别文字自动解析</summary>
+            <div className="ocr-paste-box">
+              <textarea
+                rows={4}
+                value={ocrPasteText}
+                onChange={(e) => setOcrPasteText(e.target.value)}
+                placeholder="可将 QQ / 微信 / 系统截图识别出的文字粘贴到这里，点击下方「解析文字」自动填入结果、段位、评级与时长…"
+              />
+              <button
+                type="button"
+                className="tb-btn"
+                disabled={locked || !ocrPasteText.trim()}
+                onClick={() => {
+                  setError('')
+                  setOperation('recognize')
+                  void recognizeDraftWithOcrText(draft.id, ocrPasteText)
+                    .then((next) => {
+                      onUpdate(next)
+                      setForm(initialForm(next))
+                    })
+                    .catch((reason) => setError(errorText(reason, '解析失败，可手动填写。')))
+                    .finally(() => setOperation(null))
+                }}
+              >
+                解析文字
+              </button>
+            </div>
+          </details>
         </div>
         <form id="review-form" className="review-form" onSubmit={(event) => void confirm(event)}>
           <div className="review-notice">请对照原图核对自动填写的内容，识别不确定的项目可修改或留空。</div>

@@ -148,6 +148,8 @@ export interface CelebrationData {
 export interface DurationBucket {
   label: string
   count: number
+  wins?: number
+  losses?: number
 }
 
 export interface HourBucket {

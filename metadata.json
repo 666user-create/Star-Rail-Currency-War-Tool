@@ -1,0 +1,6 @@
+{
+  "name": "货币战争桌宠助手",
+  "description": "《崩坏：星穹铁道》货币战争玩法战绩记录面板与话痨小奇美拉桌宠助手（Web 迁移版）",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { RankPoint } from '@shared/types'
 import { displayRank, rankValue, subLevelGain } from '@shared/ranks'
 
@@ -19,6 +20,16 @@ export const RIBBON_BAND_COLORS = [
   '#7a6fc0', '#4f7fd0', '#d08a4a', '#e8c476'
 ]
 
+const RIBBON_BAND_TOPS = [
+  '#70707c', '#988560', '#639b7b', '#7a9ab0', '#a99797',
+  '#968be0', '#6a9af0', '#eca664', '#f6dc96'
+]
+
+const RIBBON_BAND_BOTTOMS = [
+  '#3e3e46', '#584b32', '#355844', '#445a68', '#685959',
+  '#564c94', '#365a9e', '#9e622d', '#b79246'
+]
+
 export function RankRibbon({
   points,
   compact = false,
@@ -29,6 +40,9 @@ export function RankRibbon({
   /** 贺卡导出用：换行成多行，不依赖滚动 */
   wrap?: boolean
 }): React.JSX.Element {
+  const rawUid = useId()
+  const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '')
+
   if (points.length < 2) return <div className="chart-empty">数据还不够画曲线~</div>
 
   // 第一个点是「结算前起点」，不算一局
@@ -38,29 +52,12 @@ export function RankRibbon({
   const bandOf = (score: number): number => Math.max(0, Math.min(8, Math.floor(score / 1000)))
   const isMax = (score: number): boolean => score >= 8020
 
-  /*
-   * 尺寸：字和条都放大过一轮 —— 用户明确接受滚动，不需要为了塞进
-   * 小格子而缩小。横向滚动负责局数多的情况。
-   * 起点条与对局条同宽（之前是 24px 的细条，比其他条窄一半，看着很突兀）。
-   */
-  const CELL_W = compact ? 54 : 60
-  const BAR_H = compact ? 132 : 190
-  const TOP = compact ? 36 : 38
-  const GAP_X = 8
-  const LABEL_H = 32
+  const CELL_W = wrap ? (compact ? 52 : 58) : (compact ? 44 : 56)
+  const BAR_H = wrap ? (compact ? 124 : 176) : (compact ? 88 : 168)
+  const TOP = wrap ? (compact ? 38 : 40) : (compact ? 38 : 42)
+  const GAP_X = compact && !wrap ? 7 : 8
+  const LABEL_H = wrap ? 32 : 28
 
-  /*
-   * 每局涨幅的基准：优先用这一局自己填的「结算前段位」(before)，
-   * 没填（或明显不合理）时才回落到上一局的结算后段位。
-   *
-   * 为什么不能只用上一局：玩家会补录/修正段位，两者可能不一致。
-   * 实例：某局 before=A8财富造物主3(8003)、after=财富造物主6(8006)，
-   * 上一局结算后是 8000 —— 用上一局算会把 +3 算成 +6。
-   *
-   * 合理性校验：before 必须 ≤ 本局结算后段位（本作战败不降段）。
-   * 历史数据里有 before 填错的情况（比 after 还高），
-   * 那种直接忽略，否则会画出负涨幅。
-   */
   const prevOf = (i: number): number => {
     const own = games[i].before
     if (typeof own === 'number' && own > 0 && own <= games[i].cumulative) return own
@@ -71,15 +68,8 @@ export function RankRibbon({
   /** 分数 → RankValue（用于按官方档数表算涨幅） */
   const asRank = (score: number) => rankValue('A' + bandOf(score), score % 1000)
 
-  /**
-   * 这一局涨了几个小段。null = 数据不足（有一侧没填小段位）→ 显示「—」。
-   *
-   * 跨大段也能量化：subLevelGain 会先补满旧档再加新档，
-   * 例如 资本帝王9 → 财富造物主3 = (9−9)+3 = +3。
-   */
   const gainOf = (i: number): number | null => subLevelGain(asRank(prevOf(i)), asRank(games[i].cumulative))
 
-  /** 涨幅文本：+N / ±0 / —（数据不足） */
   const gainText = (i: number): string => {
     const g = gainOf(i)
     if (g === null) return '—'
@@ -89,6 +79,24 @@ export function RankRibbon({
   const bandsPresent = [...new Set([bandOf(start.cumulative), ...games.map((g) => bandOf(g.cumulative))])].sort((a, b) => a - b)
   const showAllNums = games.length <= 40
 
+  const gradId = (band: number) => `${uid}-band-${band}`
+  const lossPatternId = `${uid}-loss-hatch`
+
+  const renderDefs = (): React.JSX.Element => (
+    <defs>
+      {RIBBON_BAND_TOPS.map((top, b) => (
+        <linearGradient key={b} id={gradId(b)} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={top} />
+          <stop offset="100%" stopColor={RIBBON_BAND_BOTTOMS[b]} />
+        </linearGradient>
+      ))}
+      <pattern id={lossPatternId} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="8" height="8" fill="rgba(186, 56, 56, 0.52)" />
+        <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255, 224, 224, 0.28)" strokeWidth="2.2" />
+      </pattern>
+    </defs>
+  )
+
   /** 一根条（含标注）。x/y 是条左上角 */
   const renderBar = (
     key: string,
@@ -96,14 +104,11 @@ export function RankRibbon({
     y: number,
     opts: {
       band: number
-      /** 涨幅文本（+3 / ±0 / —），由调用方用 gainText 生成 */
       gainLabel: string
       isLoss: boolean
       cross: boolean
       maxed: boolean
-      /** 起点标记：同宽但用虚线描边 + 半透明，并标注起始段位 */
       isStart?: boolean
-      /** 起点条顶部显示的段位文本（如「紫金1」） */
       startText?: string
       num?: number
       title: string
@@ -113,42 +118,48 @@ export function RankRibbon({
     const w = opts.width ?? CELL_W
     const cx = x + w / 2
     const color = RIBBON_BAND_COLORS[opts.band]
+    const topHighlight = RIBBON_BAND_TOPS[opts.band]
     return (
-      <g key={key}>
-        <rect x={x} y={y} width={w} height={BAR_H} rx={5} fill={color} opacity={opts.isStart ? 0.34 : 1} />
-        {/*
-          起点条：虚线描边 + 半透明填充。
-          它代表「第一局开打前所在的位置」，不是一局战绩 ——
-          用描边把它和实心对局条区分开，但保持同样的宽度和配色，不突兀。
-        */}
+      <g key={key} className="rb-bar">
+        <rect
+          x={x}
+          y={y}
+          width={w}
+          height={BAR_H}
+          rx={5}
+          fill={`url(#${gradId(opts.band)})`}
+          opacity={opts.isStart ? 0.36 : 1}
+        />
+        {!opts.isStart && !opts.isLoss && (
+          <line
+            x1={x + 4}
+            y1={y + 1}
+            x2={x + w - 4}
+            y2={y + 1}
+            stroke={topHighlight}
+            strokeWidth={1.5}
+            strokeOpacity={0.7}
+            strokeLinecap="round"
+          />
+        )}
         {opts.isStart && (
           <rect
             x={x + 0.75} y={y + 0.75} width={w - 1.5} height={BAR_H - 1.5} rx={5}
-            fill="none" stroke={color} strokeWidth={1.5} strokeDasharray="6 5"
+            fill="none" stroke={color} strokeWidth={1.5} strokeDasharray="5 4"
           />
         )}
         {opts.isLoss && (
-          <g>
-            <rect x={x} y={y} width={w} height={BAR_H} rx={5} fill="rgba(208,80,80,.55)" />
-            {[0, 1, 2, 3, 4, 5].map((k) => (
-              <line key={k} x1={x + k * 7} y1={y} x2={x + k * 7 + w} y2={y + BAR_H} stroke="rgba(255,255,255,.22)" strokeWidth={1.6} />
-            ))}
-          </g>
+          <rect x={x} y={y} width={w} height={BAR_H} rx={5} fill={`url(#${lossPatternId})`} stroke="rgba(224,114,114,0.65)" strokeWidth={1} />
         )}
         {opts.maxed && (
-          <rect x={x + 4} y={y + 9} width={w - 8} height={BAR_H - 18} rx={4} fill="none" stroke="#fff3cf" strokeWidth={2} strokeDasharray="6 5" />
+          <rect x={x + 3.5} y={y + 6} width={w - 7} height={BAR_H - 12} rx={4} fill="none" stroke="#fff3cf" strokeWidth={1.8} strokeDasharray="5 4" />
         )}
         {/* 顶部标注 */}
         {opts.isStart ? (
-          <text x={cx} y={y - 8} textAnchor="middle" className="rb-start-rank">{opts.startText}</text>
+          <text x={cx} y={y - 7} textAnchor="middle" className="rb-start-rank">{opts.startText}</text>
         ) : opts.cross ? (
-          /*
-            跨大段：原来只有一个三角旗帜、没有数值，导致「这一把涨了几小段」
-            完全看不到（玩家会以为某局没画进图里）。
-            现在两行：↑升A8 + 本把涨幅。
-          */
           <g>
-            <text x={cx} y={y - 22} textAnchor="middle" className="rb-flag">{'↑升A' + opts.band}</text>
+            <text x={cx} y={y - 21} textAnchor="middle" className="rb-flag">{'↑升A' + opts.band}</text>
             <text x={cx} y={y - 5} textAnchor="middle" className="rb-gain-cross">{opts.gainLabel}</text>
           </g>
         ) : opts.isLoss ? (
@@ -158,11 +169,11 @@ export function RankRibbon({
         )}
         {/* 底部标注 */}
         {opts.isStart ? (
-          <text x={cx} y={y + BAR_H + 17} textAnchor="middle" className="rb-start">起点</text>
+          <text x={cx} y={y + BAR_H + 16} textAnchor="middle" className="rb-start">起点</text>
         ) : opts.maxed ? (
-          <text x={cx} y={y + BAR_H + 17} textAnchor="middle" className="rb-max">满级</text>
+          <text x={cx} y={y + BAR_H + 16} textAnchor="middle" className="rb-max">满级</text>
         ) : showAllNums || (opts.num !== undefined && opts.num % 5 === 0) ? (
-          <text x={cx} y={y + BAR_H + 17} textAnchor="middle" className="rb-num">{opts.num}</text>
+          <text x={cx} y={y + BAR_H + 16} textAnchor="middle" className="rb-num">{opts.num}</text>
         ) : null}
         <title>{opts.title}</title>
       </g>
@@ -172,7 +183,6 @@ export function RankRibbon({
   // ── wrap 模式：固定列数换行（贺卡导出，静态图不能滚） ──
   if (wrap) {
     const PER_ROW = compact ? 12 : 10
-    // 起点也占一格，保证网格整齐
     const cells: Array<{ kind: 'start' } | { kind: 'game'; index: number }> = [
       { kind: 'start' },
       ...games.map((_, i) => ({ kind: 'game' as const, index: i }))
@@ -186,6 +196,7 @@ export function RankRibbon({
     return (
       <div className="rank-ribbon rank-ribbon-wrapped">
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="rank-ribbon-svg">
+          {renderDefs()}
           {cells.map((cell, i) => {
             const row = Math.floor(i / PER_ROW)
             const col = i % PER_ROW
@@ -223,12 +234,12 @@ export function RankRibbon({
   }
 
   // ── 默认模式：单行 + 横向滚动（面板内交互） ──
-  // 起点占一格（与对局条同宽），所以总宽按 games.length + 1 格算
-  const W = 4 + (games.length + 1) * (CELL_W + GAP_X)
+  const PAD_X = 8
+  const W = PAD_X * 2 + (games.length + 1) * (CELL_W + GAP_X) - GAP_X
   const H = TOP + BAR_H + LABEL_H
 
   return (
-    <div className="rank-ribbon">
+    <div className={`rank-ribbon${compact ? ' is-compact' : ''}`}>
       {!compact && (
         <div className="rank-ribbon-head">
           <span className="rank-ribbon-title">段位走势 · 共 {games.length} 局</span>
@@ -244,11 +255,12 @@ export function RankRibbon({
         ))}
         <span className="rank-ribbon-legend-item"><i className="loss" />败局</span>
         <span className="rank-ribbon-legend-item"><i className="max" />满级</span>
-        {games.length > 10 && !compact && <span className="rank-ribbon-hint">← 可横向滚动 →</span>}
+        {games.length > 9 && <span className="rank-ribbon-hint-scroll">← 横向滚动查看全部 →</span>}
       </div>
       <div className="rank-ribbon-scroll">
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="rank-ribbon-svg">
-          {renderBar('start', 4, TOP, {
+          {renderDefs()}
+          {renderBar('start', PAD_X, TOP, {
             band: bandOf(start.cumulative),
             gainLabel: '',
             isLoss: false,
@@ -259,7 +271,7 @@ export function RankRibbon({
             title: '起点 ' + displayRank(start.label)
           })}
           {games.map((g, i) => {
-            const x = 4 + (i + 1) * (CELL_W + GAP_X)
+            const x = PAD_X + (i + 1) * (CELL_W + GAP_X)
             const gainLabel = gainText(i)
             const isLoss = g.result === 'loss'
             return renderBar('g' + i, x, TOP, {
@@ -277,3 +289,4 @@ export function RankRibbon({
     </div>
   )
 }
+

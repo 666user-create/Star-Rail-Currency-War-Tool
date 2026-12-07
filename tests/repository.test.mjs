@@ -103,8 +103,8 @@ test('所有统计排除演示，未知时长不当0计平均/直方图，未知
     { time: 600999, cumulative: 8019, before: null, label: '财富造物主19', result: null },
     { time: 601000, cumulative: 8020, before: 8019, label: '财富造物主20', result: 'win' }
   ])
-  // 分档：<30 / 30-40 / 40-50 / 50-60 / 60-70 / >70（分钟）
-  // 本测试里有一局 600 秒 = 10 分钟，落在「<30」档
+  // 分档：<50 / 50-60 / 60-70 / 70-80 / 80-90 / >90（分钟）
+  // 本测试里有一局 600 秒 = 10 分钟，落在「<50」档
   assert.deepEqual(repository.durationHistogram().map((bucket) => bucket.count), [1, 0, 0, 0, 0, 0])
   const hours = repository.hourHistogram()
   assert.equal(hours.reduce((sum, bucket) => sum + bucket.count, 0), 2)
@@ -325,5 +325,30 @@ test('导出战绩为 CSV：包含表头与全部对局，字段正确转义', a
   assert.ok(lines[1].includes('A'), '第一局（2000）评级 A')
   assert.ok(lines[2].includes('SSS'), '第二局（1000）评级 SSS')
   assert.ok(lines[2].includes('"普通,带逗号"'), '含逗号的备注应被引号转义')
+  repository.close()
+})
+
+test('时长分布：按 6 档分桶并准确统计每档胜负场次', async (t) => {
+  const { file } = fixture(t)
+  const repository = await Repository.create(file)
+  repository.insert(match({ result: 'loss', durationSec: 15 * 60 }))  // <50
+  repository.insert(match({ result: 'win', durationSec: 24 * 60 }))   // <50
+  repository.insert(match({ result: 'loss', durationSec: 32 * 60 }))  // <50
+  repository.insert(match({ result: 'win', durationSec: 42 * 60 }))   // <50
+  repository.insert(match({ result: 'win', durationSec: 55 * 60 }))   // 50-60
+  repository.insert(match({ result: 'win', durationSec: 65 * 60 }))   // 60-70
+  repository.insert(match({ result: 'win', durationSec: 75 * 60 }))   // 70-80
+  repository.insert(match({ result: 'loss', durationSec: 84 * 60 }))  // 80-90
+  repository.insert(match({ result: 'win', durationSec: 95 * 60 }))   // >90
+
+  const hist = repository.durationHistogram()
+  assert.deepEqual(hist, [
+    { label: '<50', count: 4, wins: 2, losses: 2 },
+    { label: '50-60', count: 1, wins: 1, losses: 0 },
+    { label: '60-70', count: 1, wins: 1, losses: 0 },
+    { label: '70-80', count: 1, wins: 1, losses: 0 },
+    { label: '80-90', count: 1, wins: 0, losses: 1 },
+    { label: '>90', count: 1, wins: 1, losses: 0 }
+  ])
   repository.close()
 })

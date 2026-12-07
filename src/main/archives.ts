@@ -1,12 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app } from 'electron'
 import initSqlJs from 'sql.js'
 
 /**
  * 多存档（多账号）管理。
  *
- * 每个存档是 userData/archives/<名字>.db 一个独立的 SQLite 库，
+ * 每个存档是 data/archives/<名字>.db 一个独立的 SQLite 库，
  * 切换存档就是换打开哪个库。用于「一个工具两个号」的场景。
  *
  * 默认存档名固定为 main（对应原来的 matches.db 行为），
@@ -25,19 +24,23 @@ export interface ArchiveInfo {
 
 export const DEFAULT_ARCHIVE = 'main'
 
+function dataDir(): string {
+  return path.resolve(process.env.DATA_DIR || 'data')
+}
+
 function archivesDir(): string {
-  return path.join(app.getPath('userData'), 'archives')
+  return path.join(dataDir(), 'archives')
 }
 
 /**
  * 某存档的数据库文件路径。
  *
- * 默认存档 main 沿用历史上的 userData/matches.db（不动用户现有数据），
- * 其余存档放在 userData/archives/<名字>.db。
+ * 默认存档 main 沿用历史上的 data/matches.db，
+ * 其余存档放在 data/archives/<名字>.db。
  */
 export function archiveDbPath(name: string): string {
   const clean = sanitizeName(name)
-  if (clean === DEFAULT_ARCHIVE) return path.join(app.getPath('userData'), 'matches.db')
+  if (clean === DEFAULT_ARCHIVE) return path.join(dataDir(), 'matches.db')
   return path.join(archivesDir(), `${clean}.db`)
 }
 
@@ -96,7 +99,7 @@ export async function createArchive(name: string): Promise<string> {
   if (fs.existsSync(target)) throw new Error('这个存档名已存在')
   fs.mkdirSync(archivesDir(), { recursive: true })
   // 用 Repository.create 建库并跑迁移，保证结构和主库完全一致
-  const { Repository } = await import('./repository')
+  const { Repository } = await import('./repository.ts')
   const repo = await Repository.create(target)
   repo.close()
   return clean
