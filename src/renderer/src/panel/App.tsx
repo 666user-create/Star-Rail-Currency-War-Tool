@@ -2,12 +2,40 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { BondStat, CelebrationData, DurationBucket, HourBucket, LineupStat, Match, OverviewStats, RankPoint, RatingBucket, RecordingDraft } from '@shared/types'
 import ReviewDraft, { errorText, RESULT_LABEL, ScreenshotPreview } from './ReviewDraft'
 import { SEASONS, defaultSeason, formatStartDate, parseStartDate, resolvedSeasons, seasonStartAt } from '@shared/seasons'
-import EditMatch from './EditMatch'
+import EditMatch, { type EditFocusTarget } from './EditMatch'
 import { CelebrationCard } from './CelebrationCard'
 // 段位展示统一去掉 A 前缀（历史数据写法不一，混着显示会忽有忽无）
 import { displayRank, isSubOverflow, maxSubLevel, parseRank } from '@shared/ranks'
 import { RankRibbon } from './RankRibbon'
-import { openBattleReportModal } from '../web/webApi'
+import BattleReportModal from './BattleReportModal'
+import {
+  DEFAULT_MATCH_FILTERS,
+  computeOverviewStats,
+  filterMatches,
+  hasActiveMatchFilters,
+  type MatchFilterCriteria
+} from '@shared/matchFilters'
+import { inspectMatchCompleteness, patrolMatches } from '@shared/matchPatrol'
+
+const PATROL_IGNORED_KEY = 'cw-patrol-ignored-v1'
+
+function loadIgnoredPatrolKeys(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PATROL_IGNORED_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function saveIgnoredPatrolKeys(keys: string[]): void {
+  try {
+    window.localStorage.setItem(PATROL_IGNORED_KEY, JSON.stringify(keys))
+  } catch {
+    // 忽略存储空间受限
+  }
+}
 
 /**
  * 段位数据体检：列出不符合官方档数表的记录。
@@ -808,6 +836,8 @@ export default function App() {
   const [celebration, setCelebration] = useState<CelebrationData | null>(null)
   /** 是否正在展示贺图 */
   const [showCelebration, setShowCelebration] = useState(false)
+  /** 是否打开战报生成弹窗 */
+  const [showBattleReport, setShowBattleReport] = useState(false)
   const [durations, setDurations] = useState<DurationBucket[]>([])
   const [hours, setHours] = useState<HourBucket[]>([])
   /** 评级分布（只含有评级的对局） */
@@ -829,8 +859,12 @@ export default function App() {
   const [seasonDatePrompt, setSeasonDatePrompt] = useState<{ seasonId: string; label: string; value: string } | null>(null)
   const [drafts, setDrafts] = useState<RecordingDraft[]>([])
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  /** 记录列表的评级筛选：空串 = 全部 */
-  const [ratingFilter, setRatingFilter] = useState<string>('')
+  /** 记录列表的多维筛选条件 */
+  const [filters, setFilters] = useState<MatchFilterCriteria>(DEFAULT_MATCH_FILTERS)
+  const [archiveName, setArchiveName] = useState<string>('main')
+  const [ignoredPatrolKeys, setIgnoredPatrolKeys] = useState<string[]>(() => loadIgnoredPatrolKeys())
+  const [patrolIndex, setPatrolIndex] = useState<number>(0)
+  const [patrolFocusTarget, setPatrolFocusTarget] = useState<EditFocusTarget | null>(null)
   const [importing, setImporting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -844,10 +878,12 @@ export default function App() {
       // 赛季：优先用设置里保存的；为空则用按时间推测的当前赛季，并写回设置，
       // 保证秒表结束时读到的是面板上正在显示的这一季。
       let season: string
+      let nextArchive = 'main'
       let starts: Record<string, number> = {}
       let ends: Record<string, number> = {}
       try {
         const s = await window.api.getSettings()
+        nextArchive = (s.archiveName ?? '').trim() || 'main'
         starts = s.seasonStarts ?? {}
         ends = s.seasonEnds ?? {}
         season = (s.recordSeason ?? '').trim() || defaultSeason(Date.now(), { starts, ends })
@@ -856,6 +892,7 @@ export default function App() {
         season = defaultSeason(Date.now())
       }
       if (version !== reloadVersion.current) return
+      setArchiveName(nextArchive)
       setSeasonStarts(starts)
       setSeasonEnds(ends)
       setCurrentSeason(season)
@@ -1025,7 +1062,50 @@ export default function App() {
   }, [])
 
   const selectedDraft = drafts.find((draft) => draft.id === selectedDraftId)
-  const winRate = overview && overview.wins + overview.losses > 0 ? `${Math.round(overview.winRate * 100)}%` : '—'
+
+  const archivePrefix = `${archiveName}:`
+  const ignoredIds = new Set(
+    ignoredPatrolKeys
+      .filter((key) => key.startsWith(archivePrefix))
+      .map((key) => Number(key.slice(archivePrefix.length)))
+      .filter((id) => Number.isFinite(id))
+  )
+  const patrol = patrolMatches(matches, ignoredIds)
+  const safePatrolIdx = patrol.active.length ? Math.min(patrolIndex, patrol.active.length - 1) : 0
+  const currentPatrol = patrol.active[safePatrolIdx] ?? null
+  const activePatrolMap = new Map(patrol.active.map((item) => [item.match.id, item]))
+
+  const ignorePatrolMatch = (matchId: number) => {
+    const key = `${archivePrefix}${matchId}`
+    if (ignoredPatrolKeys.includes(key)) return
+    const next = [...ignoredPatrolKeys, key]
+    setIgnoredPatrolKeys(next)
+    saveIgnoredPatrolKeys(next)
+  }
+
+  const restoreIgnoredPatrol = () => {
+    const next = ignoredPatrolKeys.filter((key) => !key.startsWith(archivePrefix))
+    setIgnoredPatrolKeys(next)
+    saveIgnoredPatrolKeys(next)
+    setPatrolIndex(0)
+  }
+
+  const filtersActive = hasActiveMatchFilters(filters)
+  const filteredMatches = filterMatches(matches, filters)
+  const filteredOverview = filtersActive ? computeOverviewStats(filteredMatches) : null
+  const activeOverview = filteredOverview ?? overview
+  const formatWinRate = (stats?: OverviewStats | null): string =>
+    stats && stats.wins + stats.losses > 0 ? `${Math.round(stats.winRate * 100)}%` : '—'
+  const formatHours = (stats?: OverviewStats | null): string =>
+    stats?.knownDurationGames ? (stats.totalDurationSec / 3600).toFixed(1) : '—'
+  const formatAvgMin = (stats?: OverviewStats | null): string | number =>
+    stats?.avgDurationSec != null ? Math.round(stats.avgDurationSec / 60) : '—'
+  const formatAvgHp = (stats?: OverviewStats | null): string | number =>
+    stats?.avgSquadHp != null ? Math.round(stats.avgSquadHp) : '—'
+
+  const clearAllFilters = () => {
+    setFilters(DEFAULT_MATCH_FILTERS)
+  }
 
   return (
     <div className="panel-root">
@@ -1089,7 +1169,7 @@ export default function App() {
           )}
         </div>
         <div className="title-actions">
-          <button className="tb-btn" title="基于本地战绩生成复盘战报或预览模拟场景" onClick={() => openBattleReportModal()}>战报生成</button>
+          <button className="tb-btn" title="基于本地战绩生成复盘战报或预览模拟场景" onClick={() => setShowBattleReport(true)}>战报生成</button>
           <button className="tb-btn" title="重新读取记录与统计" onClick={() => void reload()}>刷新</button>
           <button className="tb-btn" title="桌宠设置、存档与备份" onClick={() => window.api.settingsOpen()}>设置</button>
           {/* 无边框窗口需要自定义窗口按钮；用 SVG 而非字符，避免字体差异和"看起来像汉字"的问题 */}
@@ -1118,15 +1198,43 @@ export default function App() {
       <p className="capture-hint">即时结算画面经常有遮挡、容易识别不全，不建议作为截图来源。</p>
       <p className="capture-hint">Ctrl+Shift+F8 开始/结束计时（若快捷键未被占用）。结束后截图会进入待确认草稿。</p>
 
-      {/* 总览统计 */}
-      <div className="tiles">
-        <div className="tile"><div className="tile-num">{overview?.total ?? '—'}</div><div className="tile-label">总局数</div></div>
-        <div className="tile"><div className="tile-num gold">{winRate}</div><div className="tile-label">胜率</div></div>
-        <div className="tile"><div className="tile-num">{overview?.knownDurationGames ? (overview.totalDurationSec / 3600).toFixed(1) : '—'}</div><div className="tile-label">总时长(小时)</div></div>
-        <div className="tile"><div className="tile-num">{overview?.avgDurationSec != null ? Math.round(overview.avgDurationSec / 60) : '—'}</div><div className="tile-label">平均时长(分钟)</div></div>
-        <div className="tile"><div className="tile-num">{overview?.avgSquadHp != null ? Math.round(overview.avgSquadHp) : '—'}</div><div className="tile-label">平均血量</div></div>
-        <div className="tile"><div className="tile-num win">{overview?.bestWinStreak ?? '—'}</div><div className="tile-label">最长连胜</div></div>
-        <div className="tile"><div className="tile-num loss">{overview?.bestLossStreak ?? '—'}</div><div className="tile-label">最长连败</div></div>
+      {/* 总览统计（筛选时同步计算筛选范围数据，并保留全季基准对照） */}
+      <div className={`tiles${filtersActive ? ' is-filtered' : ''}`} aria-label={filtersActive ? '当前筛选总览统计' : '总览统计'}>
+        <div className="tile">
+          <div className="tile-num">{activeOverview?.total ?? '—'}</div>
+          <div className="tile-label">总局数</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.total}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num gold">{formatWinRate(activeOverview)}</div>
+          <div className="tile-label">胜率</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatWinRate(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatHours(activeOverview)}</div>
+          <div className="tile-label">总时长(小时)</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatHours(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatAvgMin(activeOverview)}</div>
+          <div className="tile-label">平均时长(分钟)</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatAvgMin(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatAvgHp(activeOverview)}</div>
+          <div className="tile-label">平均血量</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatAvgHp(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num win">{activeOverview?.bestWinStreak ?? '—'}</div>
+          <div className="tile-label">最长连胜</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.bestWinStreak}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num loss">{activeOverview?.bestLossStreak ?? '—'}</div>
+          <div className="tile-label">最长连败</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.bestLossStreak}</div>}
+        </div>
       </div>
       {error && <div className="inline-error panel-message" role="alert">{error}</div>}
       {notice && <div className="inline-success panel-message" role="status">{notice}</div>}
@@ -1147,45 +1255,186 @@ export default function App() {
       <div className="main-grid">
         {/* 对局列表 */}
         <div className="card list-card">
-          <div className="card-title">正式记录 <span className="muted">（点行查看详情与原图 · 数字为队伍生命）</span></div>
-          {/* 工具条：评级筛选 + 导出，和列表标题同行，不占额外大块空间 */}
-          <div className="list-toolbar">
-            <label className="filter-label" htmlFor="rating-filter">评级</label>
-            <select
-              id="rating-filter"
-              className="filter-select"
-              value={ratingFilter}
-              onChange={(e) => setRatingFilter(e.target.value)}
-            >
-              <option value="">全部</option>
-              {RATING_ORDER.map((r) => <option key={r} value={r}>{r}</option>)}
-              {/* 未评级单独一项：方便把缺评级的记录捞出来补 */}
-              <option value="__none__">未评级</option>
-            </select>
-            <button type="button" className="tb-btn" disabled={exporting || !matches.length} onClick={() => void exportCsv()}>
-              {exporting ? '正在导出…' : '导出 CSV'}
-            </button>
-          </div>
-          <div className="match-list">
-            {matches.filter((m) => {
-              if (!ratingFilter) return true
-              const rating = (m.rating ?? '').trim()
-              // 「未评级」筛选：rating 为空或只有空白的记录
-              if (ratingFilter === '__none__') return rating === ''
-              return rating === ratingFilter
-            }).map((m) => (
-              <button type="button" key={m.id} className={`match-row r-${m.result}`} onClick={() => { setDetail(m); setEditing(false) }}>
-                <span className="m-time">{fmtTime(m.startedAt ?? m.endedAt)}</span>
-                <span className={`m-badge b-${m.result}`}>{RESULT_LABEL[m.result]}</span>
-                <span className="m-dur">{fmtDur(m.durationSec)}</span>
-                {/* 队伍生命：评级可以靠筛选找，血量只能进详情看，所以列表里优先展示血量 */}
-                {m.squadHp != null
-                  ? <span className="m-hp">{m.squadHp}</span>
-                  : <span className="m-hp m-hp-none">—</span>}
-                <span className="m-lineup">{[...m.lineup, ...m.bonds].join('·') || '阵容未填写'}</span>
+          <div className="list-head">
+            <div className="list-head-title">
+              <span className="card-title">正式记录</span>
+              <span className="list-head-meta" role={filtersActive ? 'status' : undefined}>
+                {filtersActive ? (
+                  <>匹配 <b>{filteredMatches.length}</b>/{matches.length} 局 · 上方已同步</>
+                ) : (
+                  '点行查看详情 · 绿色数字为队伍生命'
+                )}
+              </span>
+            </div>
+            <div className="list-head-actions">
+              {patrol.ignored.length > 0 && (
+                <button
+                  type="button"
+                  className="filter-reset"
+                  title="恢复已忽略记录的字段巡检"
+                  onClick={restoreIgnoredPatrol}
+                >恢复巡检({patrol.ignored.length})</button>
+              )}
+              {filtersActive && (
+                <button
+                  type="button"
+                  className="filter-reset"
+                  onClick={clearAllFilters}
+                >重置</button>
+              )}
+              <button type="button" className="tb-btn tb-btn-sm" disabled={exporting || !matches.length} onClick={() => void exportCsv()}>
+                {exporting ? '正在导出…' : '导出 CSV'}
               </button>
-            ))}
+            </div>
+          </div>
+
+          <div className="list-toolbar">
+            <div className="list-toolbar-main">
+              <div className="search-box">
+                <svg className="search-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.8 10.8 L14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+                <input
+                  id="match-search"
+                  type="search"
+                  className="search-input"
+                  aria-label="搜索对局"
+                  placeholder="搜角色 / 羁绊 / 备注 / 段位"
+                  value={filters.query}
+                  onChange={(e) => setFilters((prev) => ({ ...prev, query: e.target.value }))}
+                />
+                {filters.query && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="清空搜索词"
+                    title="清空搜索词"
+                    onClick={() => setFilters((prev) => ({ ...prev, query: '' }))}
+                  >✕</button>
+                )}
+              </div>
+              <div className="filter-seg" role="group" aria-label="按胜负筛选">
+                {([
+                  ['', '全部'],
+                  ['win', '胜'],
+                  ['loss', '负']
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val || 'all'}
+                    type="button"
+                    className={filters.result === val ? 'on' : ''}
+                    onClick={() => setFilters((prev) => ({ ...prev, result: val }))}
+                  >{label}</button>
+                ))}
+              </div>
+            </div>
+
+            <div className="list-toolbar-sub">
+              <div className="filter-seg" role="group" aria-label="按模式筛选">
+                {([
+                  ['', '全模式'],
+                  ['standard', '标准'],
+                  ['overclock', '超频']
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val || 'all-mode'}
+                    type="button"
+                    className={filters.mode === val ? 'on' : ''}
+                    onClick={() => setFilters((prev) => ({ ...prev, mode: val }))}
+                  >{label}</button>
+                ))}
+              </div>
+              <select
+                id="rating-filter"
+                aria-label="按评级筛选"
+                className={`filter-select${filters.rating ? ' active' : ''}`}
+                value={filters.rating}
+                onChange={(e) => setFilters((prev) => ({ ...prev, rating: e.target.value }))}
+              >
+                <option value="">全部评级</option>
+                {RATING_ORDER.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {currentPatrol && (
+            <div className="patrol-bar" role="region" aria-label="记录巡检">
+              <div className="patrol-top">
+                <div className="patrol-title">
+                  <span className="patrol-dot" aria-hidden="true" />
+                  <strong>记录巡检</strong>
+                  <span className="patrol-count">
+                    还有 <b>{patrol.active.length}</b> 局未填全{patrol.active.length > 1 ? `（${safePatrolIdx + 1}/${patrol.active.length}）` : ''}
+                  </span>
+                </div>
+                <div className="patrol-actions">
+                  <button
+                    type="button"
+                    className="patrol-btn primary"
+                    onClick={() => {
+                      setDetail(currentPatrol.match)
+                      setEditing(true)
+                      setPatrolFocusTarget({ key: currentPatrol.missing[0]?.key ?? null, nonce: Date.now() })
+                    }}
+                  >立即补录</button>
+                  {patrol.active.length > 1 && (
+                    <button
+                      type="button"
+                      className="patrol-btn"
+                      onClick={() => setPatrolIndex((idx) => (idx + 1) % patrol.active.length)}
+                    >下一条</button>
+                  )}
+                  <button
+                    type="button"
+                    className="patrol-btn muted"
+                    title="暂不对这一局继续提示"
+                    onClick={() => ignorePatrolMatch(currentPatrol.match.id)}
+                  >忽略此局</button>
+                </div>
+              </div>
+              <div className="patrol-detail">
+                第 <b>{currentPatrol.sequence}</b> 局 · {fmtTime(currentPatrol.match.startedAt ?? currentPatrol.match.endedAt)} · 缺：
+                <span className="patrol-missing">{currentPatrol.missing.map((f) => f.label).join('、')}</span>
+              </div>
+            </div>
+          )}
+
+          <div className="match-list">
+            {filteredMatches.map((m) => {
+              const patrolItem = activePatrolMap.get(m.id)
+              const missingLabels = patrolItem?.missing.map((f) => f.label).join('、')
+              return (
+                <button
+                  type="button"
+                  key={m.id}
+                  className={`match-row r-${m.result}`}
+                  title={`${m.mode === 'overclock' ? '超频博弈' : m.mode === 'standard' ? '标准博弈' : '未知模式'}${m.rating ? ` · ${m.rating}级` : ''}${missingLabels ? ` · 缺：${missingLabels}` : ''}`}
+                  onClick={() => { setDetail(m); setEditing(false); setPatrolFocusTarget(null) }}
+                >
+                  <span className="m-time">{fmtTime(m.startedAt ?? m.endedAt)}</span>
+                  <span className={`m-badge b-${m.result}`}>{RESULT_LABEL[m.result]}</span>
+                  <span className="m-dur">{fmtDur(m.durationSec)}</span>
+                  {/* 队伍生命：评级可以靠筛选找，血量只能进详情看，所以列表里优先展示血量 */}
+                  {m.squadHp != null
+                    ? <span className="m-hp">{m.squadHp}</span>
+                    : <span className="m-hp m-hp-none">—</span>}
+                  <span className="m-lineup">{[...m.lineup, ...m.bonds].join('·') || '阵容未填写'}</span>
+                  <span className="m-tags">
+                    {m.mode === 'overclock' && <span className="m-mode-oc">超频</span>}
+                    {patrolItem && <span className="m-patrol-tag">缺{patrolItem.missing.length}项</span>}
+                  </span>
+                </button>
+              )
+            })}
             {!matches.length && <div className="list-empty"><strong>{loading ? '正在读取记录…' : '还没有正式记录'}</strong><p>结算截图先存为草稿，核对后确认保存。</p>{!loading && <button className="tb-btn" disabled={importing} onClick={() => void importScreenshot()}>导入第一张截图</button>}</div>}
+            {matches.length > 0 && !filteredMatches.length && (
+              <div className="list-empty">
+                <strong>没有符合当前筛选的对局</strong>
+                <p>试着调整搜索关键词，或放宽胜负、模式和评级条件。</p>
+                <button type="button" className="tb-btn" onClick={clearAllFilters}>清空筛选</button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1270,19 +1519,27 @@ export default function App() {
 
       {/* 单局详情 */}
       {detail && (
-        <div className="modal-mask" onClick={() => { setDetail(null); setEditing(false) }}>
+        <div className="modal-mask" onClick={() => { setDetail(null); setEditing(false); setPatrolFocusTarget(null) }}>
           <div className="modal detail-modal" role="dialog" aria-modal="true" aria-label="对局详情" onClick={(e) => e.stopPropagation()}>
             <div className="modal-title">
               第 {sequenceOf(detail)} 局 · {fmtTime(detail.endedAt)}
               <div className="title-actions">
-                <button className="tb-btn" onClick={() => setEditing(true)} disabled={editing}>修改</button>
+                <button className="tb-btn" onClick={() => { setEditing(true); setPatrolFocusTarget(null) }} disabled={editing}>修改</button>
                 <button className="tb-btn danger" onClick={() => void removeMatch(detail)} disabled={editing || deleting}>删除</button>
-                <button className="tb-btn close" onClick={() => setDetail(null)}>✕</button>
+                <button className="tb-btn close" onClick={() => { setDetail(null); setEditing(false); setPatrolFocusTarget(null) }}>✕</button>
               </div>
             </div>
             {editing ? (
               <div className="detail-body is-editing">
-                <EditMatch match={detail} onCancel={() => setEditing(false)} onSaved={async (saved) => { setEditing(false); setDetail(saved); setNotice('修改已保存。'); await reload() }} />
+                <EditMatch match={detail} focusTarget={patrolFocusTarget} onCancel={() => { setEditing(false); setPatrolFocusTarget(null) }} onSaved={async (saved) => {
+                  setEditing(false)
+                  setPatrolFocusTarget(null)
+                  setDetail(saved)
+                  const remainingMissing = inspectMatchCompleteness(saved)
+                  const wasLastActive = patrol.active.length === 1 && patrol.active[0].match.id === saved.id && remainingMissing.length === 0
+                  setNotice(wasLastActive ? '修改已保存，巡检记录已全部补全。' : remainingMissing.length === 0 ? '修改已保存，该局字段已补全。' : '修改已保存。')
+                  await reload()
+                }} />
                 <ScreenshotPreview key={detail.id} matchId={detail.id} />
               </div>
             ) : (
@@ -1309,6 +1566,7 @@ export default function App() {
       )}
       {selectedDraft && <ReviewDraft key={selectedDraft.id} draft={selectedDraft} onClose={() => setSelectedDraftId(null)} onUpdate={updateDraft} onSaved={async () => { setSelectedDraftId(null); setNotice('已确认保存，本局已计入正式记录。'); await reload() }} onDiscarded={async () => { setSelectedDraftId(null); setNotice('草稿已丢弃，未计入统计。'); await reload() }} />}
       {showCelebration && celebration && <CelebrationCard data={celebration} onClose={() => setShowCelebration(false)} />}
+      {showBattleReport && <BattleReportModal onClose={() => setShowBattleReport(false)} />}
     </div>
   )
 }

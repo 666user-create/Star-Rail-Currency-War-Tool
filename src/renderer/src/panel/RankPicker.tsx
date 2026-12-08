@@ -1,3 +1,4 @@
+import type React from 'react'
 import { RANKS, formatRank, maxSubLevel, parseRank, rankByCode } from '../../../shared/ranks'
 
 interface RankPickerProps {
@@ -7,6 +8,12 @@ interface RankPickerProps {
   onChange: (value: string) => void
   /** 无障碍标签 */
   label: string
+  /** 额外样式类（如缺失/格式错误高亮） */
+  className?: string
+  /** 控件行前/后附加标记 */
+  badge?: React.ReactNode
+  /** 供巡检定位时聚焦大段位下拉框 */
+  selectRef?: React.Ref<HTMLSelectElement>
 }
 
 /**
@@ -23,7 +30,7 @@ interface RankPickerProps {
  * 历史数据可能是自由文本（「财富造物主50」），能解析就回填；
  * 解析不出来的原文保留在「原值」选项里，不让用户丢信息。
  */
-export function RankPicker({ value, onChange, label }: RankPickerProps): React.JSX.Element {
+export function RankPicker({ value, onChange, label, className, badge, selectRef }: RankPickerProps): React.JSX.Element {
   const trimmed = (value ?? '').trim()
   const parsed = parseRank(trimmed)
   const rank = parsed ? rankByCode(parsed.code) : null
@@ -59,10 +66,14 @@ export function RankPicker({ value, onChange, label }: RankPickerProps): React.J
   const atLimit = parsed != null && limited && parsed.sub >= subLimit
 
   return (
-    <label>
-      {label}
+    <label className={className}>
+      <span className="field-label-row">
+        <span>{label}</span>
+        {badge}
+      </span>
       <span className="rank-row">
         <select
+          ref={selectRef}
           value={selectedCode}
           onChange={(event) => changeCode(event.target.value)}
           aria-label={`${label}（大段位）`}

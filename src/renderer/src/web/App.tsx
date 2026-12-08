@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react'
 import PanelApp from '../panel/App'
 import PetOverlay from './PetOverlay'
 import SettingsModal from './SettingsModal'
-import BattleReportModal from './BattleReportModal'
 import {
   getWebUiState,
   importCsvText,
@@ -176,10 +175,6 @@ export default function App() {
 
       {ui.settingsOpen && (
         <SettingsModal onClose={() => setWebUiPatch({ settingsOpen: false })} />
-      )}
-
-      {ui.battleReportOpen && (
-        <BattleReportModal onClose={() => setWebUiPatch({ battleReportOpen: false })} />
       )}
 
       {ui.lightboxSrc && (

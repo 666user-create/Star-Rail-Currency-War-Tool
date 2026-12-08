@@ -1,12 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { defaultSeason } from '@shared/seasons'
-import {
-  requestBattleReport,
-  type ReportScenario,
-  type WebBattleReport
-} from './webApi'
+import type { BattleReport, BattleReportScenario } from '@shared/types'
 
-function buildMarkdownReport(report: WebBattleReport): string {
+function buildMarkdownReport(report: BattleReport): string {
   const timeText = new Date(report.generatedAt).toLocaleString('zh-CN')
   return [
     `# ${report.title}`,
@@ -31,11 +27,11 @@ function buildMarkdownReport(report: WebBattleReport): string {
 export default function BattleReportModal({ onClose }: { onClose: () => void }) {
   const [season, setSeason] = useState<string>(() => defaultSeason())
   const [allSeasons, setAllSeasons] = useState(false)
-  const [scenario, setScenario] = useState<ReportScenario>('real')
+  const [scenario, setScenario] = useState<BattleReportScenario>('real')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [report, setReport] = useState<WebBattleReport | null>(null)
+  const [report, setReport] = useState<BattleReport | null>(null)
   const [counts, setCounts] = useState<{ season: number; total: number } | null>(null)
   const [initialized, setInitialized] = useState(false)
 
@@ -58,7 +54,7 @@ export default function BattleReportModal({ onClose }: { onClose: () => void }) 
           setAllSeasons(true)
         }
       } catch {
-        // ignore count preview failure
+        // 统计总数读取失败时不阻塞弹窗打开
       } finally {
         setInitialized(true)
         if (useAll) setAllSeasons(true)
@@ -79,7 +75,7 @@ export default function BattleReportModal({ onClose }: { onClose: () => void }) 
     setError('')
     setNotice('')
     try {
-      const next = await requestBattleReport({
+      const next = await window.api.generateBattleReport({
         season: allSeasons ? null : season,
         scenario
       })
@@ -111,7 +107,7 @@ export default function BattleReportModal({ onClose }: { onClose: () => void }) 
       await navigator.clipboard.writeText(md)
       setNotice('已复制 Markdown 战报到剪贴板 ✓')
     } catch {
-      setNotice('浏览器未授予剪贴板权限，可直接点右侧「导出 .md」保存文件。')
+      setNotice('未授予剪贴板权限，可直接点右侧「导出 .md」保存文件。')
     }
   }
 
@@ -151,7 +147,7 @@ export default function BattleReportModal({ onClose }: { onClose: () => void }) 
               <span>数据来源 / 场景模拟</span>
               <select
                 value={scenario}
-                onChange={(e) => setScenario(e.target.value as ReportScenario)}
+                onChange={(e) => setScenario(e.target.value as BattleReportScenario)}
                 disabled={loading}
               >
                 <option value="real">真实战绩（当前数据库）</option>
@@ -195,11 +191,10 @@ export default function BattleReportModal({ onClose }: { onClose: () => void }) 
 
           {scenario === 'real' && counts && counts.total === 0 && (
             <div className="inline-status">
-              当前数据库（<code>data/matches.db</code>）共有 <b>0</b> 局正式战绩。可点击{' '}
+              当前数据库共有 <b>0</b> 局正式战绩。可点击{' '}
               <button
                 type="button"
-                className="tb-btn"
-                style={{ margin: '0 4px', padding: '2px 8px' }}
+                className="tb-btn tb-btn-inline"
                 onClick={() => { onClose(); window.api.settingsOpen() }}
               >
                 设置 → 恢复备份

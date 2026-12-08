@@ -243,6 +243,30 @@ export interface TrayMenuState {
 }
 export type TrayMenuAction = 'toggle-pet' | 'toggle-quiet' | 'open-panel' | 'open-settings' | 'quit'
 
+export type BattleReportScenario =
+  | 'real'
+  | 'sim-slump'
+  | 'sim-starter'
+  | 'sim-grind'
+  | 'sim-overclock'
+  | 'sim-dominance'
+  | 'sim-unbeaten'
+
+export interface BattleReport {
+  title: string
+  headline: string
+  highlights: string[]
+  lineupAdvice: string[]
+  nextGoal: string
+  chimeraQuote: string
+  scenario: BattleReportScenario
+  isSimulated: boolean
+  engineLabel: string
+  generatedAt: number
+  matchCount: number
+  seasonLabel: string
+}
+
 export interface PetApi {
   listMatches(limit?: number, season?: string | null): Promise<Match[]>
   getMatch(id: number): Promise<Match | null>
@@ -271,6 +295,8 @@ export interface PetApi {
   importClipboardImage(): Promise<RecordingDraft | null>
   canPasteImage(): Promise<boolean>
   recognizeDraft(id: string): Promise<RecordingDraft>
+  /** 从粘贴的识别文字重新解析草稿字段（桌面端与 Web 端共用） */
+  recognizeDraftWithText(id: string, ocrText: string): Promise<RecordingDraft>
   replaceDraftScreenshot(id: string): Promise<RecordingDraft>
   /** 用剪贴板图片替换草稿截图并重新识别 */
   replaceDraftWithClipboard(id: string): Promise<RecordingDraft>
@@ -313,6 +339,7 @@ export interface PetApi {
   onSettingsChanged(listener: (settings: AppSettings) => void): () => void
   petVisibility(): Promise<boolean>
   onPetVisibility(listener: (visible: boolean) => void): () => void
+  onPetRecover?(listener: (info: { reason: string }) => void): () => void
   petHide(): void
   petShow(): void
   sprite(): Promise<string | null>
@@ -351,6 +378,8 @@ export interface PetApi {
   onTrayMenuState(listener: (state: TrayMenuState) => void): () => void
   trayMenuAction(action: TrayMenuAction): void
   trayMenuClose(): void
+  /** 基于本地战绩或模拟场景生成复盘战报 */
+  generateBattleReport(options?: { season?: string | null; scenario?: BattleReportScenario }): Promise<BattleReport>
 }
 
 /** 版本检查结果 */

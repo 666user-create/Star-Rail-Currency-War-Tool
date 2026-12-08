@@ -1,6 +1,8 @@
 import type {
   AppSettings,
   ArchiveInfo,
+  BattleReport,
+  BattleReportScenario,
   BondStat,
   CelebrationData,
   DraftInput,
@@ -31,7 +33,6 @@ export interface WebUiState {
   panelOpen: boolean
   panelMaximized: boolean
   settingsOpen: boolean
-  battleReportOpen: boolean
   trayMenuOpen: boolean
   lightboxSrc: string | null
   notice: string | null
@@ -58,7 +59,6 @@ let uiState: WebUiState = {
   panelOpen: true,
   panelMaximized: false,
   settingsOpen: false,
-  battleReportOpen: false,
   trayMenuOpen: false,
   lightboxSrc: null,
   notice: null
@@ -365,51 +365,13 @@ export async function importImageDataUrl(dataUrl: string, ocrText?: string): Pro
   return draft
 }
 
-export async function recognizeDraftWithOcrText(id: string, ocrText: string): Promise<RecordingDraft> {
+async function recognizeDraftWithOcrText(id: string, ocrText: string): Promise<RecordingDraft> {
   const draft = await apiJson<RecordingDraft>(`/api/drafts/${encodeURIComponent(id)}/recognize`, {
     method: 'POST',
     body: JSON.stringify({ ocrText })
   })
   listeners.records.forEach((fn) => fn())
   return draft
-}
-
-export type ReportScenario =
-  | 'real'
-  | 'sim-slump'
-  | 'sim-starter'
-  | 'sim-grind'
-  | 'sim-overclock'
-  | 'sim-dominance'
-  | 'sim-unbeaten'
-
-export interface WebBattleReport {
-  title: string
-  headline: string
-  highlights: string[]
-  lineupAdvice: string[]
-  nextGoal: string
-  chimeraQuote: string
-  scenario: ReportScenario
-  isSimulated: boolean
-  engineLabel: string
-  generatedAt: number
-  matchCount: number
-  seasonLabel: string
-}
-
-export function requestBattleReport(options: {
-  season?: string | null
-  scenario?: ReportScenario
-}): Promise<WebBattleReport> {
-  return apiJson<WebBattleReport>('/api/report', {
-    method: 'POST',
-    body: JSON.stringify(options)
-  })
-}
-
-export function openBattleReportModal(): void {
-  setWebUiPatch({ battleReportOpen: true, trayMenuOpen: false })
 }
 
 export async function restoreDatabaseFromFile(file: File): Promise<{ ok: boolean; count?: number; error?: string }> {
@@ -513,6 +475,7 @@ export function createWebApi(): PetApi {
         method: 'POST',
         body: JSON.stringify({})
       }),
+    recognizeDraftWithText: (id, ocrText) => recognizeDraftWithOcrText(id, ocrText),
     replaceDraftScreenshot: async (id) => {
       const file = await pickFile('image/png,image/jpeg,image/webp')
       if (!file) throw new Error('已取消选择图片')
@@ -672,6 +635,7 @@ export function createWebApi(): PetApi {
       listeners.petVisibility.add(listener)
       return () => { listeners.petVisibility.delete(listener) }
     },
+    onPetRecover: () => () => { /* Web recovery handled directly via WebGL context events */ },
     petHide: () => {
       petVisible = false
       listeners.petVisibility.forEach((fn) => fn(false))
@@ -783,6 +747,11 @@ export function createWebApi(): PetApi {
     },
     trayMenuClose: () => {
       setWebUiPatch({ trayMenuOpen: false })
-    }
+    },
+    generateBattleReport: (options?: { season?: string | null; scenario?: BattleReportScenario }) =>
+      apiJson<BattleReport>('/api/report', {
+        method: 'POST',
+        body: JSON.stringify(options ?? {})
+      })
   }
 }

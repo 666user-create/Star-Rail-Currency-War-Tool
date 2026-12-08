@@ -360,3 +360,10 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
     .map((entry) => `[局部识别·${entry.kind === 'rating' ? '评分' : entry.kind === 'header' ? '职级与生命' : '羁绊数字'}]\n${entry.lines.map((line) => line.text).join('\n')}`)
   return { text: [rawText, ...extraText].join('\n'), pageKind, fields, warnings, vision: visionRegions(document, lines) }
 }
+
+/** 解析手动粘贴的结算/对局记录识别文字，供桌面端与 Web 端共用。 */
+export function parsePastedOcrText(text: string): OcrAnalysis {
+  const trimmed = text.trim()
+  const lines = trimmed ? trimmed.split(/\r?\n/).map((line) => ({ text: line, words: [] })) : []
+  return parseOcrResult({ text: trimmed, width: 1920, height: 1080, lines })
+}

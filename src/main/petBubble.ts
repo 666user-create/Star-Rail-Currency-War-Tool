@@ -90,7 +90,22 @@ export class PetBubbleController {
     // CSS pointer-events 无法穿透原生窗口，必须让整个窗口忽略鼠标事件。
     win.setIgnoreMouseEvents(true)
     win.webContents.on('did-fail-load', (_event, code, description) => console.error('[bubble-load]', code, description))
-    win.webContents.on('render-process-gone', (_event, details) => console.error('[bubble-gone]', details.reason))
+    win.webContents.on('render-process-gone', (_event, details) => {
+      console.error('[bubble-gone]', details.reason)
+      if (this.window === win) {
+        this.window = null
+        this.measuredRevision = -1
+      }
+      if (!win.isDestroyed()) win.destroy()
+      if (details.reason !== 'clean-exit' && this.view.content && !this.pet.isDestroyed()) {
+        setTimeout(() => {
+          if (this.view.content && !this.pet.isDestroyed() && !this.window) {
+            this.createWindow()
+            this.publish()
+          }
+        }, 1000)
+      }
+    })
     win.on('closed', () => { this.window = null; this.measuredRevision = -1 })
     this.loadPage(win, 'bubble')
   }

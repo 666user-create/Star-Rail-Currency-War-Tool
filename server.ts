@@ -11,7 +11,7 @@ import { generateLocalBattleReport, type ReportScenario } from './src/main/battl
 import { normalizeSettings } from './src/shared/petPreferences.ts'
 import { defaultSeason } from './src/shared/seasons.ts'
 import { resolveSubmittedStartedAt, validateDraftInput } from './src/shared/recordingValidation.ts'
-import { parseOcrResult } from './src/shared/ocrParser.ts'
+import { parsePastedOcrText } from './src/shared/ocrParser.ts'
 import type { AppSettings, DraftInput, Match, RecordFields, RecordingDraft } from './src/shared/types.ts'
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data')
@@ -83,13 +83,17 @@ function parseOptionalOcrText(text: string | undefined, draft: RecordingDraft): 
       error: null
     }
   }
-  const lines = trimmed.split(/\r?\n/).map((line) => ({ text: line, words: [] }))
-  const analysis = parseOcrResult({ text: trimmed, width: 1920, height: 1080, lines })
+  const analysis = parsePastedOcrText(trimmed)
   return {
     status: 'review',
     pageKind: analysis.pageKind,
     ocrText: analysis.text,
-    fields: { ...blankRecordFields(draft), ...analysis.fields },
+    fields: {
+      ...blankRecordFields(draft),
+      ...analysis.fields,
+      lineup: analysis.fields.lineup?.length ? analysis.fields.lineup : draft.fields.lineup,
+      bonds: analysis.fields.bonds?.length ? analysis.fields.bonds : draft.fields.bonds
+    },
     warnings: analysis.warnings,
     error: null
   }

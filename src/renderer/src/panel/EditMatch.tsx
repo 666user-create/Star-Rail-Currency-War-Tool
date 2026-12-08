@@ -1,6 +1,11 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DraftInput, Match, MatchResult } from '@shared/types'
 import { SEASONS } from '@shared/seasons'
+import {
+  inspectMatchCompleteness,
+  isRankFormatValid,
+  type PatrolFieldKey
+} from '@shared/matchPatrol'
 import { RankPicker } from './RankPicker'
 import { RESULT_LABEL, errorText } from './ReviewDraft'
 
@@ -10,6 +15,9 @@ const localDateTime = (time: number): string => {
   const date = new Date(time)
   return new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 }
+
+const splitTokens = (raw: string): string[] =>
+  [...new Set(raw.split(/[,，、;；\n]/).map((v) => v.trim()).filter(Boolean))]
 
 type Form = {
   result: MatchResult
@@ -45,16 +53,112 @@ const toForm = (match: Match): Form => ({
   note: match.note ?? ''
 })
 
+export interface EditFocusTarget {
+  key: PatrolFieldKey | null
+  nonce: number
+}
+
 /** 已保存战绩的编辑表单：原地修改，不是落子无悔。 */
-export default function EditMatch({ match, onCancel, onSaved }: {
+export default function EditMatch({ match, focusTarget, onCancel, onSaved }: {
   match: Match
+  focusTarget?: EditFocusTarget | null
   onCancel: () => void
   onSaved: (match: Match) => Promise<void> | void
 }) {
   const [form, setForm] = useState<Form>(() => toForm(match))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [activeTargetKey, setActiveTargetKey] = useState<PatrolFieldKey | null>(focusTarget?.key ?? null)
+
+  const resultRef = useRef<HTMLSelectElement>(null)
+  const modeRef = useRef<HTMLSelectElement>(null)
+  const durationUnknownRef = useRef<HTMLInputElement>(null)
+  const durationInputRef = useRef<HTMLInputElement>(null)
+  const ratingRef = useRef<HTMLInputElement>(null)
+  const rankBeforeRef = useRef<HTMLSelectElement>(null)
+  const rankAfterRef = useRef<HTMLSelectElement>(null)
+  const hpRef = useRef<HTMLInputElement>(null)
+  const lineupRef = useRef<HTMLInputElement>(null)
+  const bondsRef = useRef<HTMLInputElement>(null)
+
+  const initialMissing = useMemo(() => inspectMatchCompleteness(match), [match])
+  const liveMissing = useMemo(() => {
+    const parsedDuration = Number(form.durationMin)
+    const durationSec = form.durationUnknown || !form.durationMin.trim() || !Number.isFinite(parsedDuration) || parsedDuration < 0
+      ? null
+      : Math.round(parsedDuration * 60)
+    const parsedHp = Number(form.squadHp)
+    const squadHp = !form.squadHp.trim() || !Number.isInteger(parsedHp) || parsedHp < 0 ? null : parsedHp
+    return inspectMatchCompleteness({
+      ...match,
+      result: form.result,
+      mode: form.mode === 'standard' || form.mode === 'overclock' ? form.mode : null,
+      durationSec,
+      squadHp,
+      rating: form.rating.trim() || null,
+      rankBefore: form.rankBefore.trim() || null,
+      rankAfter: form.rankAfter.trim() || null,
+      lineup: splitTokens(form.lineup),
+      bonds: splitTokens(form.bonds)
+    })
+  }, [form, match])
+
+  const missingKeySet = useMemo(() => new Set(liveMissing.map((item) => item.key)), [liveMissing])
+  const rankBeforeInvalid = !isRankFormatValid(form.rankBefore)
+  const rankAfterInvalid = !isRankFormatValid(form.rankAfter)
+
   const edit = <K extends keyof Form>(key: K, value: Form[K]) => setForm((previous) => ({ ...previous, [key]: value }))
+
+  const focusField = useCallback((key: PatrolFieldKey, currentDurationUnknown = form.durationUnknown, currentRankBefore = form.rankBefore) => {
+    setActiveTargetKey(key)
+    let target: HTMLElement | null = null
+    switch (key) {
+      case 'result':
+        target = resultRef.current
+        break
+      case 'mode':
+        target = modeRef.current
+        break
+      case 'duration':
+        target = currentDurationUnknown ? durationUnknownRef.current : durationInputRef.current
+        break
+      case 'hp':
+        target = hpRef.current
+        break
+      case 'rating':
+        target = ratingRef.current
+        break
+      case 'rankAfter':
+        target = rankAfterRef.current
+        break
+      case 'rankFormat':
+        target = !isRankFormatValid(currentRankBefore) ? rankBeforeRef.current : rankAfterRef.current
+        break
+      case 'lineup':
+        target = lineupRef.current
+        break
+      case 'bonds':
+        target = bondsRef.current
+        break
+    }
+    if (!target) return
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    target.focus({ preventScroll: true })
+    if (target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'number' || target.type === '')) {
+      target.select()
+    }
+  }, [form.durationUnknown, form.rankBefore])
+
+  useEffect(() => {
+    const key = focusTarget?.key
+    if (!key) return
+    const raf = window.requestAnimationFrame(() => {
+      focusField(key, form.durationUnknown, form.rankBefore)
+    })
+    return () => window.cancelAnimationFrame(raf)
+    // Intentionally triggered when patrol "立即补录" opens or jumps with a new nonce
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget?.nonce, focusTarget?.key])
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -77,8 +181,8 @@ export default function EditMatch({ match, onCancel, onSaved }: {
       mode: form.mode === 'standard' || form.mode === 'overclock' ? form.mode : null,
       rankBefore: form.rankBefore.trim() || null, rankAfter: form.rankAfter.trim() || null,
       rankChange, rating: form.rating.trim() || null, squadHp,
-      lineup: [...new Set(form.lineup.split(/[,，、;；\n]/).map((v) => v.trim()).filter(Boolean))],
-      bonds: [...new Set(form.bonds.split(/[,，、;；\n]/).map((v) => v.trim()).filter(Boolean))],
+      lineup: splitTokens(form.lineup),
+      bonds: splitTokens(form.bonds),
       season: form.season.trim(), note: form.note.trim() || null
     }
     setSaving(true)
@@ -89,22 +193,120 @@ export default function EditMatch({ match, onCancel, onSaved }: {
     finally { setSaving(false) }
   }
 
+  const fieldLabel = (text: string, isMissing: boolean, badgeText = '待补全') => (
+    <span className="field-label-row">
+      <span>{text}</span>
+      {isMissing && <em className="field-missing-badge">{badgeText}</em>}
+    </span>
+  )
+
+  const fieldCls = (base: string, isMissing: boolean, key: PatrolFieldKey) =>
+    [
+      base,
+      isMissing ? 'is-missing' : '',
+      isMissing && activeTargetKey === key ? 'is-target-missing' : ''
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+  const rankAfterMissing = missingKeySet.has('rankAfter') || rankAfterInvalid
+
   return (
     <form className="edit-match" onSubmit={submit}>
+      {(initialMissing.length > 0 || liveMissing.length > 0) && (
+        <div className={`edit-patrol-bar${liveMissing.length === 0 ? ' is-done' : ''}`} role="region" aria-label="待补全字段定位">
+          {liveMissing.length > 0 ? (
+            <>
+              <span className="edit-patrol-label">点按定位未填项</span>
+              <div className="edit-patrol-chips">
+                {liveMissing.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`edit-patrol-chip${activeTargetKey === item.key ? ' on' : ''}`}
+                    onClick={() => focusField(item.key)}
+                  >{item.label}</button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <span className="edit-patrol-done">巡检缺失项已全部填好，点下方「保存修改」生效</span>
+          )}
+        </div>
+      )}
+
       <fieldset className="modal-grid">
-        <label>结果<select value={form.result} onChange={(event) => edit('result', event.target.value as MatchResult)}>{RESULT_OPTIONS.map((option) => <option key={option} value={option}>{RESULT_LABEL[option]}</option>)}</select></label>
-        <label>玩法模式<select value={form.mode} onChange={(event) => edit('mode', event.target.value)}><option value="">未知</option><option value="standard">标准博弈</option><option value="overclock">超频博弈</option></select></label>
+        <label className={fieldCls('', missingKeySet.has('result'), 'result')}>
+          {fieldLabel('结果', missingKeySet.has('result'), '待核实')}
+          <select ref={resultRef} value={form.result} onChange={(event) => edit('result', event.target.value as MatchResult)}>
+            {RESULT_OPTIONS.map((option) => <option key={option} value={option}>{RESULT_LABEL[option]}</option>)}
+          </select>
+        </label>
+        <label className={fieldCls('', missingKeySet.has('mode'), 'mode')}>
+          {fieldLabel('玩法模式', missingKeySet.has('mode'))}
+          <select ref={modeRef} value={form.mode} onChange={(event) => edit('mode', event.target.value)}>
+            <option value="">未知</option>
+            <option value="standard">标准博弈</option>
+            <option value="overclock">超频博弈</option>
+          </select>
+        </label>
         <label className="span2">
           开局时间（可选）
           <input type="datetime-local" step="1" value={form.startedAt} onChange={(event) => edit('startedAt', event.target.value)} />
         </label>
-        <label className="check-field"><input type="checkbox" checked={form.durationUnknown} onChange={(event) => edit('durationUnknown', event.target.checked)} />时长未知</label>
-        <label>本局时长（分钟）<input type="number" min="0" step="0.1" value={form.durationMin} disabled={form.durationUnknown} onChange={(event) => edit('durationMin', event.target.value)} placeholder="如 12.5" /></label>
+        <label className={fieldCls('check-field', missingKeySet.has('duration') && form.durationUnknown, 'duration')}>
+          <input
+            ref={durationUnknownRef}
+            type="checkbox"
+            checked={form.durationUnknown}
+            onChange={(event) => {
+              const checked = event.target.checked
+              edit('durationUnknown', checked)
+              if (!checked) {
+                window.requestAnimationFrame(() => durationInputRef.current?.focus())
+              }
+            }}
+          />
+          时长未知
+        </label>
+        <label className={fieldCls('', missingKeySet.has('duration'), 'duration')}>
+          {fieldLabel('本局时长（分钟）', missingKeySet.has('duration'))}
+          <input
+            ref={durationInputRef}
+            type="number"
+            min="0"
+            step="0.1"
+            value={form.durationMin}
+            disabled={form.durationUnknown}
+            onChange={(event) => edit('durationMin', event.target.value)}
+            placeholder="如 12.5"
+          />
+        </label>
         <label>段位变化<input type="number" step="1" value={form.rankChange} onChange={(event) => edit('rankChange', event.target.value)} placeholder="如 +3" /></label>
-        <label>结算评级<input value={form.rating} onChange={(event) => edit('rating', event.target.value)} placeholder="未知可留空" /></label>
-        <RankPicker label="结算前段位（可选）" value={form.rankBefore} onChange={(next) => edit('rankBefore', next)} />
-        <RankPicker label="结算后段位" value={form.rankAfter} onChange={(next) => edit('rankAfter', next)} />
-        <label>队伍生命<input type="number" min="0" step="1" value={form.squadHp} onChange={(event) => edit('squadHp', event.target.value)} placeholder="未知可留空" /></label>
+        <label className={fieldCls('', missingKeySet.has('rating'), 'rating')}>
+          {fieldLabel('结算评级', missingKeySet.has('rating'))}
+          <input ref={ratingRef} value={form.rating} onChange={(event) => edit('rating', event.target.value)} placeholder="未知可留空" />
+        </label>
+        <RankPicker
+          label="结算前段位（可选）"
+          value={form.rankBefore}
+          onChange={(next) => edit('rankBefore', next)}
+          selectRef={rankBeforeRef}
+          className={fieldCls('', rankBeforeInvalid, 'rankFormat')}
+          badge={rankBeforeInvalid ? <em className="field-missing-badge">格式有误</em> : undefined}
+        />
+        <RankPicker
+          label="结算后段位"
+          value={form.rankAfter}
+          onChange={(next) => edit('rankAfter', next)}
+          selectRef={rankAfterRef}
+          className={fieldCls('', rankAfterMissing, rankAfterInvalid ? 'rankFormat' : 'rankAfter')}
+          badge={rankAfterMissing ? <em className="field-missing-badge">{rankAfterInvalid ? '格式有误' : '待补全'}</em> : undefined}
+        />
+        <label className={fieldCls('', missingKeySet.has('hp'), 'hp')}>
+          {fieldLabel('队伍生命', missingKeySet.has('hp'))}
+          <input ref={hpRef} type="number" min="0" step="1" value={form.squadHp} onChange={(event) => edit('squadHp', event.target.value)} placeholder="未知可留空" />
+        </label>
         <div className="span2 season-tabs-field">
           <label>赛季</label>
           <div className="season-tabs" role="group" aria-label="这条记录所属赛季">
@@ -125,8 +327,14 @@ export default function EditMatch({ match, onCancel, onSaved }: {
             )}
           </div>
         </div>
-        <label className="span2">阵容（角色）<input value={form.lineup} onChange={(event) => edit('lineup', event.target.value)} placeholder="多个用顿号或逗号分隔" /></label>
-        <label className="span2">羁绊<input value={form.bonds} onChange={(event) => edit('bonds', event.target.value)} placeholder="羁绊名称，多个用顿号分隔（数量自己补，如 减益×2）" /></label>
+        <label className={fieldCls('span2', missingKeySet.has('lineup'), 'lineup')}>
+          {fieldLabel('阵容（角色）', missingKeySet.has('lineup'))}
+          <input ref={lineupRef} value={form.lineup} onChange={(event) => edit('lineup', event.target.value)} placeholder="多个用顿号或逗号分隔" />
+        </label>
+        <label className={fieldCls('span2', missingKeySet.has('bonds'), 'bonds')}>
+          {fieldLabel('羁绊', missingKeySet.has('bonds'))}
+          <input ref={bondsRef} value={form.bonds} onChange={(event) => edit('bonds', event.target.value)} placeholder="羁绊名称，多个用顿号分隔（数量自己补，如 减益×2）" />
+        </label>
         <label className="span2">备注<textarea rows={2} value={form.note} onChange={(event) => edit('note', event.target.value)} placeholder="可记录需要补充的信息" /></label>
       </fieldset>
       {error && <div className="inline-error" role="alert">{error}</div>}

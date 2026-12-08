@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react'
 import type { DraftInput, MatchResult, RecordingDraft } from '@shared/types'
 import { SEASONS } from '@shared/seasons'
 import { RankPicker } from './RankPicker'
-import { recognizeDraftWithOcrText } from '../web/webApi'
 
 export const RESULT_LABEL: Record<MatchResult, string> = {
   win: '胜利', loss: '失败', suspected: '待核实'
@@ -192,7 +191,7 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
                 onClick={() => {
                   setError('')
                   setOperation('recognize')
-                  void recognizeDraftWithOcrText(draft.id, ocrPasteText)
+                  void window.api.recognizeDraftWithText(draft.id, ocrPasteText)
                     .then((next) => {
                       onUpdate(next)
                     })

@@ -1,5 +1,7 @@
 import type { Repository } from './repository.ts'
 import type {
+  BattleReport,
+  BattleReportScenario,
   BondStat,
   LineupStat,
   Match,
@@ -8,29 +10,8 @@ import type {
   RatingBucket
 } from '../shared/types.ts'
 
-export type ReportScenario =
-  | 'real'
-  | 'sim-slump'
-  | 'sim-starter'
-  | 'sim-grind'
-  | 'sim-overclock'
-  | 'sim-dominance'
-  | 'sim-unbeaten'
-
-export interface BattleReport {
-  title: string
-  headline: string
-  highlights: string[]
-  lineupAdvice: string[]
-  nextGoal: string
-  chimeraQuote: string
-  scenario: ReportScenario
-  isSimulated: boolean
-  engineLabel: string
-  generatedAt: number
-  matchCount: number
-  seasonLabel: string
-}
+export type ReportScenario = BattleReportScenario
+export type { BattleReport }
 
 interface ReportDataset {
   seasonLabel: string
