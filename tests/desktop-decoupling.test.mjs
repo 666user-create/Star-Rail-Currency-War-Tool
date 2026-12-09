@@ -61,13 +61,12 @@ test('parsePastedOcrText extracts settlement fields for desktop offline text par
   const sample = [
     '对局胜利',
     'SSS',
-    '标准博弈',
+    '标准博弈 紫金2',
     '小队生命值 92',
     '我的阵容',
     '羁绊信息',
     '投资环境',
-    'A7 翡翠2',
-    '职级晋升 A7 翡翠3',
+    '职级晋升 紫金3',
     '返回货币战争'
   ].join('\n')
 
@@ -75,8 +74,9 @@ test('parsePastedOcrText extracts settlement fields for desktop offline text par
   assert.equal(parsed.pageKind, 'settlement')
   assert.equal(parsed.fields.result, 'win')
   assert.equal(parsed.fields.mode, 'standard')
-  assert.equal(parsed.fields.rating, 'SSS')
+  assert.equal(parsed.fields.rating, undefined)
   assert.equal(parsed.fields.squadHp, 92)
-  assert.equal(parsed.fields.rankAfter, 'A7 翡翠3')
+  assert.equal(parsed.fields.rankBefore, '紫金2')
+  assert.equal(parsed.fields.rankAfter, '紫金3')
   assert.equal(parsed.fields.rankChange, 1)
 })
