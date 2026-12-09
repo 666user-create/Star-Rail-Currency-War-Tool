@@ -13,11 +13,14 @@ import { resolveGameLauncher } from './gameLauncher'
 import { archiveDbPath, createArchive, deleteArchive, listArchives } from './archives'
 import { defaultSeason } from '../shared/seasons'
 import { normalizeSettings } from '../shared/petPreferences'
+import { decideProcessCrashRecovery } from '../shared/petRecovery'
 import { validateDraftInput } from '../shared/recordingValidation'
+import { parsePastedOcrText } from '../shared/ocrParser'
+import { generateLocalBattleReport } from './battleReport'
 import { RecordingStore } from './recordingStore'
 import { recognizeRecord } from './recognizeRecord'
 import { captureDisplay, importScreenshotBytes, importScreenshotFile, screenshotDataUrl } from './recordingCapture'
-import type { AppSettings, DraftInput, Match, PetBubbleContent, RecordingChange, RecordingDraft, RecordFields } from '@shared/types'
+import type { AppSettings, BattleReportScenario, DraftInput, Match, PetBubbleContent, RecordingChange, RecordingDraft, RecordFields } from '@shared/types'
 
 let petWindow: BrowserWindow | null = null
 let panelWindow: BrowserWindow | null = null
@@ -126,10 +129,14 @@ function preloadPath(): string {
   return path.join(__dirname, '../preload/index.js')
 }
 
-function loadPage(win: BrowserWindow, page: string): void {
+function loadPage(win: BrowserWindow, page: string, query?: Record<string, string>): void {
   const url = process.env['ELECTRON_RENDERER_URL']
-  if (url) win.loadURL(`${url}/${page}.html`)
-  else win.loadFile(path.join(__dirname, `../renderer/${page}.html`))
+  if (url) {
+    const suffix = query && Object.keys(query).length > 0 ? `?${new URLSearchParams(query).toString()}` : ''
+    win.loadURL(`${url}/${page}.html${suffix}`)
+  } else {
+    win.loadFile(path.join(__dirname, `../renderer/${page}.html`), query ? { query } : undefined)
+  }
 }
 
 /**
@@ -385,39 +392,69 @@ function createPetWindow(): void {
   }
   petWindow.once('ready-to-show', show)
   setTimeout(show, 800)
-  petWindow.webContents.on('did-fail-load', (_e, code, desc) => console.error('[renderer-load]', code, desc))
-  /**
-   * 渲染进程崩溃后自动恢复。
-   *
-   * 之前只打日志不恢复：崩溃后窗口还在但内容是白屏，用户看到的就是「桌宠突然消失」。
-   * 常见诱因是 GPU 驱动不稳定导致 WebGL 上下文丢失（Three.js 渲染直接停摆）。
-   * 这里做指数退避重载：1s → 2s → 4s，最多 3 次，避免崩溃循环把 CPU 打满。
-   */
-  let petReloadAttempts = 0
-  petWindow.webContents.on('render-process-gone', (_e, details) => {
-    console.error('[renderer-gone]', details.reason)
-    if (!petWindow || petWindow.isDestroyed()) return
-    if (details.reason === 'clean-exit') return
-    if (petReloadAttempts >= 3) {
-      console.error('[renderer-gone] 已连续崩溃 3 次，停止自动重载')
-      return
-    }
-    const delay = 1000 * 2 ** petReloadAttempts
-    petReloadAttempts++
-    console.error(`[renderer-gone] ${delay}ms 后尝试第 ${petReloadAttempts} 次重载`)
-    setTimeout(() => {
+  let petCrashTimestamps: number[] = []
+  let petReloadTimer: ReturnType<typeof setTimeout> | null = null
+  let petSafe2dNext = false
+
+  petWindow.webContents.on('did-fail-load', (_e, code, desc) => {
+    if (code === -3) return // ERR_ABORTED（主动重载切换页面）忽略
+    console.error('[renderer-load]', code, desc)
+    if (!petWindow || petWindow.isDestroyed() || petReloadTimer) return
+    petReloadTimer = setTimeout(() => {
+      petReloadTimer = null
       if (!petWindow || petWindow.isDestroyed()) return
-      try { petWindow.reload() } catch (error) { console.error('[renderer-reload]', error) }
-    }, delay)
+      try {
+        loadPage(petWindow, 'pet', petSafe2dNext ? { safe2d: '1' } : undefined)
+      } catch (error) { console.error('[renderer-retry-load]', error) }
+    }, 1500)
   })
-  // 页面成功加载后清零重试计数（说明恢复成功了）
-  petWindow.webContents.on('did-finish-load', () => { petReloadAttempts = 0 })
+  /**
+   * 渲染进程崩溃 / OOM 后自动恢复：
+   * 1) 滑动时间窗统计，避免「加载完马上崩」造成无限清零死循环；
+   * 2) OOM 或 60 秒内多次崩溃自动降级为 ?safe2d=1 轻量 2D 模式重载，防止继续争抢显存；
+   * 3) 极端高频崩溃进入 15 秒冷却后再拉起，不永久放弃桌宠。
+   */
+  petWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[renderer-gone]', details.reason, details.exitCode)
+    if (!petWindow || petWindow.isDestroyed()) return
+    const decision = decideProcessCrashRecovery({
+      reason: details.reason,
+      now: Date.now(),
+      recentTimestamps: petCrashTimestamps
+    })
+    petCrashTimestamps = decision.nextTimestamps
+    if (decision.action === 'ignore') return
+    if (petReloadTimer) clearTimeout(petReloadTimer)
+    petSafe2dNext = decision.action === 'reload-safe-2d' || decision.action === 'cooldown-safe-2d'
+    console.error(`[renderer-gone] ${decision.delayMs}ms 后执行 ${decision.action}`)
+    petReloadTimer = setTimeout(() => {
+      petReloadTimer = null
+      if (!petWindow || petWindow.isDestroyed()) return
+      try {
+        if (petSafe2dNext) loadPage(petWindow, 'pet', { safe2d: '1' })
+        else petWindow.reload()
+      } catch (error) {
+        console.error('[renderer-reload]', error)
+        try { loadPage(petWindow, 'pet', petSafe2dNext ? { safe2d: '1' } : undefined) } catch { /* 忽略二次兜底异常 */ }
+      }
+    }, decision.delayMs)
+  })
+  // 重载完成后重新应用异形裁剪与置顶，确保透明窗口恢复可见
+  petWindow.webContents.on('did-finish-load', () => {
+    show()
+  })
+  petWindow.on('unresponsive', () => console.error('[pet] renderer unresponsive'))
+  petWindow.on('responsive', () => { applyPetShape() })
   petWindow.webContents.on('console-message', (...args: unknown[]) => {
     const details = args.find((a) => a && typeof a === 'object' && 'message' in (a as object)) as { message?: string } | undefined
     const msg = details?.message ?? String(args[1] ?? '')
     if (msg) console.error('[renderer]', msg)
   })
-  petWindow.on('closed', () => { petWindow = null; app.quit() })
+  petWindow.on('closed', () => {
+    if (petReloadTimer) { clearTimeout(petReloadTimer); petReloadTimer = null }
+    petWindow = null
+    app.quit()
+  })
   // 周期兜底：全屏应用/覆盖层可能随时清掉 topmost 位或改尺寸，5s 巡检一次。
   // setAlwaysOnTop(true) 在内部状态已为 true 时是空操作（实测掉到 Z4 被盖）→ 高层级 + moveTop 真正抬回
   setInterval(() => {
@@ -1085,6 +1122,34 @@ function setupIpc(): void {
     return items.some((item) => item.types.some((type) => type.startsWith('image/')))
   })
   panelHandle('draft:recognize', (id: string) => runDraftJob(id, () => recognizeDraft(id)))
+  panelHandle('draft:recognize-text', (id: string, ocrText: string) => runDraftJob(id, async () => {
+    const draft = requireDraft(id)
+    const text = typeof ocrText === 'string' ? ocrText.trim() : ''
+    if (!text) throw new Error('请先粘贴识别出的文字内容。')
+    const analysis = parsePastedOcrText(text)
+    const fields: RecordFields = {
+      ...blankRecordFields(draft),
+      ...analysis.fields,
+      // 若此前图片识别已写入阵容或羁绊，纯文字解析未带出时保留已有值
+      lineup: analysis.fields.lineup?.length ? analysis.fields.lineup : draft.fields.lineup,
+      bonds: analysis.fields.bonds?.length ? analysis.fields.bonds : draft.fields.bonds
+    }
+    const updated = recordingStore.update(id, {
+      status: 'review',
+      pageKind: analysis.pageKind,
+      ocrText: analysis.text,
+      error: null,
+      fields,
+      warnings: [...new Set([...analysis.warnings, ...duplicateWarnings(draft)])]
+    })
+    publishRecords()
+    return updated
+  }))
+  panelHandle('report:generate', (options?: { season?: string | null; scenario?: BattleReportScenario }) =>
+    generateLocalBattleReport(repo, {
+      season: typeof options?.season === 'string' && options.season.trim() ? options.season.trim() : null,
+      scenario: options?.scenario
+    }))
   panelHandle('draft:replace', (id: string) => runDraftJob(id, async () => {
     requireDraft(id)
     const screenshotPath = await chooseScreenshot()
@@ -1201,10 +1266,10 @@ function setupIpc(): void {
     return spriteCache
   })
 
-  // 官方解包模型：优先读可写的 data/official_pet（向导提取到这里），回落到 assets/official_pet（旧位置）
-  let officialCache: { obj: string; tex: string; cool: string; warm: string } | null | undefined
+  // 官方解包模型：按需读取，不在主进程内存长期钉住大块 OBJ/base64 贴图字符串以减轻常驻内存占用
+  let officialMissing = false
   ipcMain.handle('pet:officialModel', () => {
-    if (officialCache !== undefined) return officialCache
+    if (officialMissing) return null
     const candidates = app.getAppPath().includes('.asar')
       ? [path.join(app.getPath('userData'), 'assets', 'official_pet')]
       : [path.join(app.getAppPath(), 'data', 'official_pet'), path.join(app.getAppPath(), 'assets', 'official_pet')]
@@ -1215,17 +1280,16 @@ function setupIpc(): void {
         if (!fs.existsSync(objPath) || !fs.existsSync(texPath)) continue
         const coolPath = path.join(dir, 'pet03_cool.png')
         const warmPath = path.join(dir, 'pet03_warm.png')
-        officialCache = {
+        return {
           obj: fs.readFileSync(objPath, 'utf8'),
           tex: fs.readFileSync(texPath).toString('base64'),
           cool: fs.existsSync(coolPath) ? fs.readFileSync(coolPath).toString('base64') : '',
           warm: fs.existsSync(warmPath) ? fs.readFileSync(warmPath).toString('base64') : ''
         }
-        return officialCache
       } catch { /* 尝试下一个候选目录 */ }
     }
-    officialCache = null
-    return officialCache
+    officialMissing = true
+    return null
   })
 
   ipcMain.on('panel:toggle', () => togglePanel())
@@ -1454,6 +1518,28 @@ if (ownsData) app.whenReady().then(async () => {
   screen.on('display-added', recoverPetPosition)
   screen.on('display-metrics-changed', recoverPetPosition)
   powerMonitor.on('resume', () => setTimeout(recoverPetPosition, 250))
+  // GPU 进程因显存/内存紧张被回收重启后，重打桌宠透明区域、置顶状态并唤醒渲染重绘
+  app.on('child-process-gone', (_event, details) => {
+    if (details.type !== 'GPU') return
+    console.error(`[gpu-gone] reason=${details.reason} exitCode=${details.exitCode}`)
+    setTimeout(() => {
+      if (!petWindow || petWindow.isDestroyed()) return
+      if (!petHidden && !captureInProgress) {
+        try {
+          if (petWindow.isMinimized()) petWindow.restore()
+          ensurePetSize()
+          petWindow.showInactive()
+          applyPetShape()
+          publishPetVisibility()
+        } catch (error) { console.error('[gpu-recover]', error) }
+      }
+      if (!petWindow.webContents.isDestroyed()) {
+        petWindow.webContents.send('pet:recover', { reason: details.reason })
+      }
+      petTimer?.refreshPosition()
+      petBubble?.refreshPosition()
+    }, 450)
+  })
   } catch (error) {
     crashLog('startup', error)
     console.error('[startup]', error)

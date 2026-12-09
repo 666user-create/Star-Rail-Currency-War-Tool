@@ -5,15 +5,23 @@ import { PET_ANIMATION_MS, type PetAnimation } from './petMotion'
 import { line } from '@shared/dialogue'
 import type { AppSettings, PetRect } from '@shared/types'
 import { idleDelayMs, normalizeSettings } from '@shared/petPreferences'
+import {
+  createInitialWebglRecoveryState,
+  onWebglContextLost,
+  onWebglContextRestored,
+  onWebglFatalError,
+  onWebglRestoreTimeout,
+  resetWebglRecoveryForRetry,
+  type PetWebglPhase,
+  type WebglRecoveryState
+} from '@shared/petRecovery'
 import './sprite.css'
 
 // 形象仅两档：官方模型（extractor 本机生成）与截图素材；未就绪显示占位
 type PetStyle = 'official' | 'sprite' | 'none'
-const STYLE_LABEL: Record<PetStyle, string> = {
-  official: '官方模型',
-  sprite: '截图素材',
-  none: '未提取'
-}
+
+const INITIAL_SAFE_2D = typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('safe2d') === '1'
 
 type Anim = PetAnimation
 type InteractionOrigin = 'manual' | 'idle'
@@ -56,8 +64,14 @@ export default function App() {
   const [recordStartedAt, setRecordStartedAt] = useState<number | null>(null)
   const recording = recordStartedAt !== null
   const [style, setStyle] = useState<PetStyle>('none')
+  const [assetsLoaded, setAssetsLoaded] = useState(false)
   const [spriteUrl, setSpriteUrl] = useState<string | null>(null)
   const [hasOfficial, setHasOfficial] = useState(false)
+  const [safe2dMode, setSafe2dMode] = useState(INITIAL_SAFE_2D)
+  const [webglPhase, setWebglPhase] = useState<PetWebglPhase>('healthy')
+  const [officialMountKey, setOfficialMountKey] = useState(0)
+  const recoveryRef = useRef<WebglRecoveryState>(createInitialWebglRecoveryState())
+  const restoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [preferences, setPreferences] = useState<AppSettings>(() => normalizeSettings(null))
   const [visible, setVisible] = useState(true)
   const visibleRef = useRef(true)
@@ -89,6 +103,7 @@ export default function App() {
       if (eff === 'official' && !hasOff) eff = url ? 'sprite' : 'none'
       if (eff === 'sprite' && !url) eff = hasOff ? 'official' : 'none'
       setStyle(eff)
+      setAssetsLoaded(true)
     })
   }, [])
 
@@ -130,6 +145,9 @@ export default function App() {
   const COMPANION_ITEMS = [
     { key: 'back', label: () => '‹ 返回' },
     { key: 'quiet', label: () => `安静模式：${preferences.quietMode ? '开' : '关'}` },
+    ...(safe2dMode || webglPhase === 'fallback'
+      ? [{ key: 'restore3d', label: () => '尝试恢复 3D 形象' }]
+      : []),
     { key: 'hide', label: () => '暂时收起桌宠' }
   ]
 
@@ -198,8 +216,63 @@ export default function App() {
   useEffect(() => () => {
     clearTimeout(bubbleTimer.current)
     clearTimeout(animTimer.current)
+    clearTimeout(restoreTimerRef.current)
     stopDemo()
   }, [stopDemo])
+
+  const scheduleRestoreTimeout = useCallback(() => {
+    clearTimeout(restoreTimerRef.current)
+    restoreTimerRef.current = setTimeout(() => {
+      const timeoutDecision = onWebglRestoreTimeout(recoveryRef.current, Date.now())
+      recoveryRef.current = timeoutDecision.state
+      setWebglPhase(timeoutDecision.state.phase)
+      if (timeoutDecision.action === 'rebuild') {
+        setOfficialMountKey((k) => k + 1)
+        // 如果重建实例仍未在 2.5s 内恢复，自动切到轻量降级
+        scheduleRestoreTimeout()
+      }
+    }, 2500)
+  }, [])
+
+  const handleOfficialContextLost = useCallback(() => {
+    const decision = onWebglContextLost(recoveryRef.current, Date.now())
+    recoveryRef.current = decision.state
+    setWebglPhase(decision.state.phase)
+    if (decision.action === 'wait-restore') {
+      scheduleRestoreTimeout()
+    } else {
+      clearTimeout(restoreTimerRef.current)
+    }
+  }, [scheduleRestoreTimeout])
+
+  const handleOfficialContextRestored = useCallback(() => {
+    clearTimeout(restoreTimerRef.current)
+    recoveryRef.current = onWebglContextRestored(recoveryRef.current)
+    setWebglPhase('healthy')
+  }, [])
+
+  const handleOfficialReady = useCallback(() => {
+    clearTimeout(restoreTimerRef.current)
+    if (recoveryRef.current.phase !== 'healthy') {
+      recoveryRef.current = onWebglContextRestored(recoveryRef.current)
+      setWebglPhase('healthy')
+    }
+  }, [])
+
+  const handleOfficialFatalError = useCallback((message: string) => {
+    clearTimeout(restoreTimerRef.current)
+    const decision = onWebglFatalError(recoveryRef.current, Date.now(), message)
+    recoveryRef.current = decision.state
+    setWebglPhase(decision.state.phase)
+  }, [])
+
+  const retryOfficial3D = useCallback(() => {
+    clearTimeout(restoreTimerRef.current)
+    setSafe2dMode(false)
+    recoveryRef.current = resetWebglRecoveryForRetry(recoveryRef.current)
+    setWebglPhase('healthy')
+    setOfficialMountKey((k) => k + 1)
+  }, [])
 
   // 自动陪伴可分别开关；收起、安静或正在操作菜单时不调度，也不在恢复时补播。
   useEffect(() => {
@@ -303,6 +376,11 @@ export default function App() {
     e.preventDefault()
     setMenu({ x: e.clientX, y: e.clientY, page: 'main' })
   }
+
+  const effectiveStyle: PetStyle = safe2dMode && spriteUrl ? 'sprite' : style
+  const showing2dSprite = (effectiveStyle === 'sprite' && !!spriteUrl)
+    || (effectiveStyle === 'official' && webglPhase !== 'healthy' && !!spriteUrl)
+
   // Windows setShape 同时裁剪绘制：动作时放开头顶，菜单时放开整窗。
   // 气泡和可见计时表使用独立窗口，不占用本体的绘制与点击区域。
   useLayoutEffect(() => {
@@ -310,11 +388,11 @@ export default function App() {
       window.api.petShape([{ x: 0, y: 0, width: 176, height: 212 }])
       return
     }
-    const rects: PetRect[] = [
-      anim ? { x: 24, y: 0, width: 128, height: 182 } : { x: 24, y: 34, width: 128, height: 148 }
-    ]
+    const rects: PetRect[] = showing2dSprite
+      ? [anim ? { x: 14, y: 0, width: 148, height: 208 } : { x: 14, y: 14, width: 148, height: 194 }]
+      : [anim ? { x: 24, y: 0, width: 128, height: 182 } : { x: 24, y: 34, width: 128, height: 148 }]
     window.api.petShape(rects)
-  }, [menu, anim])
+  }, [menu, anim, showing2dSprite])
   useEffect(() => {
     if (!menu) return
     const close = () => setMenu(null)
@@ -336,6 +414,10 @@ export default function App() {
     }
     setMenu(null)
     if (key === 'hide') { window.api.petHide(); return }
+    if (key === 'restore3d') {
+      if (hasOfficial) retryOfficial3D()
+      return
+    }
     if (key === 'quiet') {
       try { await window.api.setSettings({ quietMode: !preferences.quietMode }) }
       catch { say('设置没保存成功，老板再试一下~') }
@@ -381,6 +463,7 @@ export default function App() {
       data-pet-visible={visible}
       data-quiet-mode={preferences.quietMode}
       data-animation={anim}
+      data-webgl-phase={webglPhase}
       onContextMenu={onContextMenu}
       onPointerMove={onPointerMove}
       onPointerUp={onPetPointerUp}
@@ -391,11 +474,42 @@ export default function App() {
         onPointerDown={onPetPointerDown}
         onClick={() => { /* 点击由 pointerup 统一处理，避免拖动误触发点击 */ }}
       >
-        {style === 'official' ? (
-          <PetOfficial anim={anim} animationId={animationId} paused={!visible} />
-        ) : style === 'sprite' && spriteUrl ? (
+        {effectiveStyle === 'official' ? (
+          <>
+            {webglPhase !== 'fallback' && (
+              <PetOfficial
+                key={`official-${officialMountKey}`}
+                anim={anim}
+                animationId={animationId}
+                paused={!visible}
+                className={webglPhase === 'lost-waiting' ? 'is-context-lost' : undefined}
+                onReady={handleOfficialReady}
+                onContextLost={handleOfficialContextLost}
+                onContextRestored={handleOfficialContextRestored}
+                onFatalError={handleOfficialFatalError}
+              />
+            )}
+            {webglPhase !== 'healthy' && (
+              spriteUrl ? (
+                <PetSprite key={`sprite-${animationId}`} src={spriteUrl} anim={anim} />
+              ) : (
+                <div className="pet-placeholder">
+                  <div className="ph-egg" />
+                  <div className="ph-text">
+                    {webglPhase === 'lost-waiting' ? '3D 画面正在恢复中…' : '显存不足，已暂停 3D 渲染'}
+                    {webglPhase === 'fallback' && (
+                      <button type="button" className="ph-retry" onClick={retryOfficial3D}>
+                        重试恢复
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
+          </>
+        ) : effectiveStyle === 'sprite' && spriteUrl ? (
           <PetSprite key={animationId} src={spriteUrl} anim={anim} />
-        ) : (
+        ) : assetsLoaded ? (
           <div className="pet-placeholder">
             <div className="ph-egg" />
             <div className="ph-text">
@@ -404,7 +518,7 @@ export default function App() {
               <code>python extractor/extract_pet.py</code>
             </div>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* 右键菜单：打开后按实测尺寸夹进 176×212 视口（否则超出窗口底/右边被裁） */}

@@ -560,16 +560,28 @@ export class Repository {
   }
 
   durationHistogram(season?: string | null): DurationBucket[] {
-    // 分档不带单位，单位统一在图表标题上标注
+    // 50 分钟以下（超频、速通与前期出局）归为一档，50+ 按 10 分钟细分，兼顾排版宽松度
     const buckets: DurationBucket[] = [
-      { label: '<30', count: 0 }, { label: '30-40', count: 0 }, { label: '40-50', count: 0 },
-      { label: '50-60', count: 0 }, { label: '60-70', count: 0 }, { label: '>70', count: 0 }
+      { label: '<50', count: 0, wins: 0, losses: 0 },
+      { label: '50-60', count: 0, wins: 0, losses: 0 },
+      { label: '60-70', count: 0, wins: 0, losses: 0 },
+      { label: '70-80', count: 0, wins: 0, losses: 0 },
+      { label: '80-90', count: 0, wins: 0, losses: 0 },
+      { label: '>90', count: 0, wins: 0, losses: 0 }
     ]
     const w = this.where(season, { clause: "result IN ('win','loss') AND duration_sec IS NOT NULL", params: [] })
-    for (const row of this.rows(`SELECT duration_sec AS d FROM matches${w.sql}`, w.params)) {
+    for (const row of this.rows(`SELECT duration_sec AS d, result FROM matches${w.sql}`, w.params)) {
       const minutes = (row.d as number) / 60
-      const index = minutes < 30 ? 0 : minutes < 40 ? 1 : minutes < 50 ? 2 : minutes < 60 ? 3 : minutes < 70 ? 4 : 5
-      buckets[index].count++
+      const index =
+        minutes < 50 ? 0 :
+        minutes < 60 ? 1 :
+        minutes < 70 ? 2 :
+        minutes < 80 ? 3 :
+        minutes < 90 ? 4 : 5
+      const bucket = buckets[index]
+      bucket.count++
+      if (row.result === 'win') bucket.wins = (bucket.wins ?? 0) + 1
+      else if (row.result === 'loss') bucket.losses = (bucket.losses ?? 0) + 1
     }
     return buckets
   }

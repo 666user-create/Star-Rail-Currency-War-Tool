@@ -59,3 +59,11 @@ ab-outside/
 python-embed/
 
 docs/celebration/
+
+# 本机战绩数据库与备份：用户数据，不入库
+matches.db
+matches.db.bak
+matches.db.bak2
+
+# 评级识别的测试截图素材：体积大，不入库
+public/assets/aistudio/

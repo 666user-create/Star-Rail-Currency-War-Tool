@@ -2,11 +2,40 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { BondStat, CelebrationData, DurationBucket, HourBucket, LineupStat, Match, OverviewStats, RankPoint, RatingBucket, RecordingDraft } from '@shared/types'
 import ReviewDraft, { errorText, RESULT_LABEL, ScreenshotPreview } from './ReviewDraft'
 import { SEASONS, defaultSeason, formatStartDate, parseStartDate, resolvedSeasons, seasonStartAt } from '@shared/seasons'
-import EditMatch from './EditMatch'
+import EditMatch, { type EditFocusTarget } from './EditMatch'
 import { CelebrationCard } from './CelebrationCard'
 // 段位展示统一去掉 A 前缀（历史数据写法不一，混着显示会忽有忽无）
 import { displayRank, isSubOverflow, maxSubLevel, parseRank } from '@shared/ranks'
 import { RankRibbon } from './RankRibbon'
+import BattleReportModal from './BattleReportModal'
+import {
+  DEFAULT_MATCH_FILTERS,
+  computeOverviewStats,
+  filterMatches,
+  hasActiveMatchFilters,
+  type MatchFilterCriteria
+} from '@shared/matchFilters'
+import { inspectMatchCompleteness, patrolMatches } from '@shared/matchPatrol'
+
+const PATROL_IGNORED_KEY = 'cw-patrol-ignored-v1'
+
+function loadIgnoredPatrolKeys(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PATROL_IGNORED_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function saveIgnoredPatrolKeys(keys: string[]): void {
+  try {
+    window.localStorage.setItem(PATROL_IGNORED_KEY, JSON.stringify(keys))
+  } catch {
+    // 忽略存储空间受限
+  }
+}
 
 /**
  * 段位数据体检：列出不符合官方档数表的记录。
@@ -115,71 +144,187 @@ function RatingBars({ stats }: { stats: RatingBucket[] }): React.JSX.Element {
   const extra = stats.map((item) => item.label).filter((label) => !ORDER.includes(label))
   const labels = [...ORDER, ...extra]
 
-  const toneOf = (label: string): { bar: string; text: string; empty: string } => {
-    if (label === 'SSS') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.35), #fff3cf)', text: '#fff3cf', empty: 'rgba(232,196,118,.10)' }
-    if (label === 'SS') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.28), #ffe9a8)', text: '#ffe9a8', empty: 'rgba(232,196,118,.09)' }
-    if (label === 'S') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.22), #f0d69c)', text: '#f0d69c', empty: 'rgba(232,196,118,.08)' }
-    if (label === 'A') return { bar: 'linear-gradient(90deg, rgba(159,180,216,.25), #9fb4d8)', text: '#9fb4d8', empty: 'rgba(159,180,216,.09)' }
-    if (label === 'B') return { bar: 'linear-gradient(90deg, rgba(138,147,166,.25), #8a93a6)', text: '#8a93a6', empty: 'rgba(138,147,166,.08)' }
-    return { bar: 'linear-gradient(90deg, rgba(122,106,114,.25), #7a6a72)', text: '#7a6a72', empty: 'rgba(122,106,114,.08)' }
+  const toneOf = (label: string): { bar: string; text: string; glow: string } => {
+    if (label === 'SSS') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.42), #fff3cf)', text: '#fff3cf', glow: '0 0 12px rgba(255,243,207,.16)' }
+    if (label === 'SS') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.34), #ffe9a8)', text: '#ffe9a8', glow: 'none' }
+    if (label === 'S') return { bar: 'linear-gradient(90deg, rgba(232,196,118,.26), #f0d69c)', text: '#f0d69c', glow: 'none' }
+    if (label === 'A') return { bar: 'linear-gradient(90deg, rgba(120,152,210,.28), #9fb4d8)', text: '#9fb4d8', glow: 'none' }
+    if (label === 'B') return { bar: 'linear-gradient(90deg, rgba(138,147,166,.26), #96a0b5)', text: '#96a0b5', glow: 'none' }
+    return { bar: 'linear-gradient(90deg, rgba(145,112,126,.28), #a18893)', text: '#a18893', glow: 'none' }
   }
 
+  const sssCount = byLabel.get('SSS')?.count ?? 0
+  const ssPlusCount = sssCount + (byLabel.get('SS')?.count ?? 0)
+  const sPlusCount = ssPlusCount + (byLabel.get('S')?.count ?? 0)
+  const ssPlusPct = total > 0 ? Math.round((ssPlusCount / total) * 100) : 0
+  const sPlusPct = total > 0 ? Math.round((sPlusCount / total) * 100) : 0
+  const totalWins = stats.reduce((sum, item) => sum + item.wins, 0)
+  const overallWr = total > 0 ? Math.round((totalWins / total) * 100) : 0
+
   return (
-    <div className="hbars-chart">
-      <div className="hbars-caption">横轴：评级档位 · 共 {total} 局有评级</div>
-      <div className="hbars hbars-dense">
+    <div className="chart-panel">
+      <div className="chart-head">
+        <span className="chart-caption">评级分布 · 共 {total} 局有评级</span>
+        <span className="chart-meta">已评级胜率 <b>{overallWr}%</b></span>
+      </div>
+      <div className="hbars hbars-rating">
         {labels.map((label) => {
           const item = byLabel.get(label)
           const count = item?.count ?? 0
+          const wins = item?.wins ?? 0
           const ratio = item?.ratio ?? 0
           const tone = toneOf(label)
           const isEmpty = count === 0
+          const pct = Math.round(ratio * 100)
+          const wrPct = count > 0 ? Math.round((wins / count) * 100) : 0
           return (
-            <div key={label} className={`hbar-row hbar-row-narrow${isEmpty ? ' hbar-row-empty' : ''}`}>
-              <span className="hbar-label" style={{ color: isEmpty ? undefined : tone.text }}>{label}</span>
+            <div
+              key={label}
+              className={`hbar-row hbar-row-rating${isEmpty ? ' hbar-row-empty' : ''}`}
+              title={isEmpty ? `${label}：0 局` : `${label}：${count} 局（占比 ${pct}% · ${wins} 胜 ${count - wins} 负 · 胜率 ${wrPct}%）`}
+            >
+              <span className="hbar-label hbar-label-tier" style={{ color: isEmpty ? undefined : tone.text }}>{label}</span>
               <div className="hbar-track">
                 {!isEmpty && (
                   <div
                     className="hbar-fill"
-                    style={{ width: `${Math.max(3, (count / max) * 100)}%`, background: tone.bar }}
+                    style={{
+                      width: `${Math.max(4, (count / max) * 100)}%`,
+                      background: tone.bar,
+                      boxShadow: tone.glow
+                    }}
                   />
                 )}
               </div>
-              <span className="hbar-value">{isEmpty ? '—' : `${count}局 ${Math.round(ratio * 100)}%`}</span>
+              <div className="hbar-stats">
+                {isEmpty ? (
+                  <span className="hbar-empty-val">—</span>
+                ) : (
+                  <>
+                    <span className="hbar-main">{count}局</span>
+                    <span className="hbar-pct">{pct}%</span>
+                    <span className={`hbar-wr${wrPct >= 80 ? ' is-win' : wrPct < 50 ? ' is-loss' : ''}`}>{wrPct}%胜</span>
+                  </>
+                )}
+              </div>
             </div>
           )
         })}
+      </div>
+      <div className="chart-foot">
+        高评率 (SS+SSS) <b>{ssPlusPct}%</b>
+        <span> · S及以上 </span><b>{sPlusPct}%</b>
+        <span> · 斩获 SSS </span><b>{sssCount}局</b>
       </div>
     </div>
   )
 }
 
-function WinrateBars({ stats }: { stats: LineupStat[] }) {
+function WinrateBars({ stats, kind }: { stats: LineupStat[]; kind: 'lineup' | 'bond' }): React.JSX.Element {
+  const [sortBy, setSortBy] = useState<'games' | 'winrate'>('games')
   if (!stats.length) return <div className="chart-empty">还没有对局数据~</div>
-  const top = stats.slice(0, 8)
+
+  const kindLabel = kind === 'lineup' ? '角色' : '羁绊'
+  const hasMin3 = stats.some((s) => s.games >= 3)
+  const pool = sortBy === 'winrate' && hasMin3 ? stats.filter((s) => s.games >= 3) : stats
+
+  const sorted = [...pool].sort((a, b) =>
+    sortBy === 'games'
+      ? b.games - a.games || b.winRate - a.winRate
+      : b.winRate - a.winRate || b.games - a.games
+  )
+  const top = sorted.slice(0, 8)
+  const maxGames = Math.max(1, ...top.map((s) => s.games))
+
+  const mostPlayed = [...stats].sort((a, b) => b.games - a.games || b.winRate - a.winRate)[0]
+  const wrPool = hasMin3 ? stats.filter((s) => s.games >= 3) : stats
+  const bestWr = [...wrPool].sort((a, b) => b.winRate - a.winRate || b.games - a.games)[0]
+
   return (
-    <div className="hbars">
-      {top.map((s) => (
-        <div key={s.lineup} className="hbar-row">
-          <span className="hbar-label">{s.lineup}</span>
-          <div className="hbar-track">
-            <div className="hbar-fill" style={{ width: `${Math.round(s.winRate * 100)}%` }} />
-            <span className="hbar-value">{Math.round(s.winRate * 100)}% · {s.games}局</span>
-          </div>
+    <div className="chart-panel">
+      <div className="chart-head">
+        <span className="chart-caption">
+          {sortBy === 'games'
+            ? `最常出场 ${kindLabel} Top ${top.length}（共 ${stats.length} 个）`
+            : `胜率领先 ${kindLabel} Top ${top.length}${hasMin3 ? '（≥3局）' : ''}`}
+        </span>
+        <div className="chart-switch" role="group" aria-label="排序方式">
+          <button
+            type="button"
+            className={sortBy === 'games' ? 'on' : ''}
+            onClick={() => setSortBy('games')}
+          >按场次</button>
+          <button
+            type="button"
+            className={sortBy === 'winrate' ? 'on' : ''}
+            onClick={() => setSortBy('winrate')}
+          >按胜率</button>
         </div>
-      ))}
+      </div>
+
+      <div className="hbars hbars-perf">
+        {top.map((s) => {
+          const losses = Math.max(0, s.games - s.wins)
+          const winPct = Math.round(s.winRate * 100)
+          const barPct = sortBy === 'games'
+            ? Math.max(8, Math.round((s.games / maxGames) * 100))
+            : Math.max(8, winPct)
+
+          return (
+            <div
+              key={s.lineup}
+              className="hbar-row hbar-row-perf"
+              title={`${s.lineup}：共 ${s.games} 局（${s.wins} 胜 ${losses} 负 · 胜率 ${winPct}%）`}
+            >
+              <span className="hbar-label hbar-label-name" title={s.lineup}>{s.lineup}</span>
+              <div className="hbar-track">
+                {sortBy === 'games' ? (
+                  <div className="hbar-stack" style={{ width: `${barPct}%` }}>
+                    {s.wins > 0 && <div className="hbar-seg-win" style={{ flex: s.wins }} />}
+                    {losses > 0 && <div className="hbar-seg-loss" style={{ flex: losses }} />}
+                  </div>
+                ) : (
+                  <div
+                    className={`hbar-fill${winPct >= 75 ? ' is-high' : winPct < 50 ? ' is-low' : ''}`}
+                    style={{ width: `${barPct}%` }}
+                  />
+                )}
+              </div>
+              <div className="hbar-stats">
+                <span className={`hbar-wr${winPct >= 75 ? ' is-win' : winPct < 50 ? ' is-loss' : ''}`}>{winPct}%</span>
+                <span className="hbar-games">{s.games}局</span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="chart-foot">
+        共 <b>{stats.length}</b> 个{kindLabel}
+        {mostPlayed && (
+          <>
+            <span> · 最常用 </span><b>{mostPlayed.lineup}</b>
+            <span>（{mostPlayed.games}局{bestWr?.lineup === mostPlayed.lineup ? ` · ${Math.round(mostPlayed.winRate * 100)}%胜` : ''}）</span>
+          </>
+        )}
+        {bestWr && bestWr.lineup !== mostPlayed?.lineup && (
+          <>
+            <span> · 最高胜率 </span><b>{bestWr.lineup}</b><span>（{Math.round(bestWr.winRate * 100)}%）</span>
+          </>
+        )}
+        {sortBy === 'games' && (
+          <span className="chart-foot-legend">
+            <span><i className="dur-dot dur-dot-win" />胜</span>
+            <span><i className="dur-dot dur-dot-loss" />负</span>
+          </span>
+        )}
+      </div>
     </div>
   )
 }
 
 /**
  * 日历热力图：按天统计对局数，布局同 GitHub 贡献图。
- *
- * 数据量很小（一天一格，一年 365 格），用 SVG rect 渲染，
- * DOM 节点不到 400 个，内存开销可以忽略 —— 不需要 Canvas。
- *
- * 配色按当天局数分档：0 局空、1-2 局浅、3-4 局中、5+ 局深。
- * 鼠标悬停显示「X月X日：N 局」。
  */
 function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
   /** 选中某天后显示当天对局 */
@@ -201,48 +346,34 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
   }
   if (!byDay.size) return <div className="chart-empty">还没有对局记录~</div>
 
-  /*
-   * 时间范围跟着实际数据走：
-   * 只画「第一局那天 → 今天」，不补前面几个月空白。
-   * 刚用几天就显示几列，攒久了自然变长 —— 而不是一上来就铺满 52 周空格子。
-   */
   const times = matches.filter((m) => m.endedAt).map((m) => m.endedAt as number)
   const first = new Date(Math.min(...times))
   first.setHours(0, 0, 0, 0)
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
-  /*
-   * 时间范围：从第一局那周开始，往后铺够 8 周（约 2 个月）。
-   *
-   * 两个约束在打架：
-   * ① 起点不能早于第一局 —— 否则左边一大片空白（用户抱怨"起始日期太早"）
-   * ② 又不能只画 1~2 周 —— 那样只有一列，格子再大也是根竖条
-   *
-   * 折中：起点锁在第一局所在周，往后至少铺 8 周形成完整的日历块。
-   * 右边那些未来格子不画（保留空间），看起来是个规整的月历形状。
-   */
   const MIN_WEEKS = 8
   const start = new Date(first)
-  start.setDate(start.getDate() - start.getDay())   // 退回本周周日
+  start.setDate(start.getDate() - start.getDay())
   const end = new Date(start)
-  end.setDate(end.getDate() + MIN_WEEKS * 7 - 1)    // 往后铺 8 周
+  end.setDate(end.getDate() + MIN_WEEKS * 7 - 1)
 
-  // 若数据本身超过 8 周，就铺到本周周六
   const thisWeekEnd = new Date(today)
   thisWeekEnd.setDate(thisWeekEnd.getDate() + (6 - thisWeekEnd.getDay()))
   if (end < thisWeekEnd) end.setTime(thisWeekEnd.getTime())
 
-  const days: Array<{ date: Date; key: string; count: number; week: number; weekday: number; future: boolean }> = []
+  const days: Array<{ date: Date; key: string; count: number; wins: number; week: number; weekday: number; future: boolean }> = []
   const cursor = new Date(start)
   let week = 0
   while (cursor <= end) {
     const weekday = cursor.getDay()
     const key = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`
+    const dayMatches = byDay.get(key) ?? []
     days.push({
       date: new Date(cursor),
       key,
-      count: byDay.get(key)?.length ?? 0,
+      count: dayMatches.length,
+      wins: dayMatches.filter((m) => m.result === 'win').length,
       week,
       weekday,
       future: cursor > today
@@ -251,24 +382,12 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
     cursor.setDate(cursor.getDate() + 1)
   }
 
-  /*
-   * 格子尺寸自适应（保持原布局，只调格子大小）：
-   * 目标是整体宽度约 470px。
-   *
-   * 上下限都收紧过：之前放到 44px 会变成一块块大色块，格子边缘太抢眼。
-   * 26px 是兼顾"格子够大能点"和"整体像日历"的尺寸。
-   */
   const TARGET_W = 470
   const baseCell = Math.floor((TARGET_W - 24 + 4) / Math.max(1, Math.ceil(days.length / 7)) - 4)
-  const CELL = Math.max(16, Math.min(26, baseCell))
-  const GAP = 3
+  const CELL = Math.max(16, Math.min(25, baseCell))
+  const GAP = 4
   const LEFT = 24
-  const TOP = 18
-  /*
-   * 分页：一页最多 18 周（约 4 个月）。
-   * 再多就超出容器宽度了 —— 与其把格子压小到看不清，
-   * 不如分页，每页保持固定的格子尺寸。
-   */
+  const TOP = 20
   const WEEKS_PER_PAGE = 18
   const totalWeeks = Math.ceil(days.length / 7)
   const pageCount = Math.max(1, Math.ceil(totalWeeks / WEEKS_PER_PAGE))
@@ -277,18 +396,17 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
   const lastWeek = Math.min(totalWeeks, firstWeek + WEEKS_PER_PAGE) - 1
   const visibleDays = days.filter((d) => d.week >= firstWeek && d.week <= lastWeek)
   const pageWeeks = lastWeek - firstWeek + 1
-  const W = LEFT + pageWeeks * (CELL + GAP) - GAP
-  const H = TOP + 7 * (CELL + GAP) - GAP
+  const W = LEFT + pageWeeks * (CELL + GAP) - GAP + 2
+  const H = TOP + 7 * (CELL + GAP) - GAP + 2
 
   const colorOf = (count: number): string => {
-    if (count === 0) return 'rgba(255,255,255,.055)'
-    if (count <= 2) return 'rgba(232,196,118,.50)'
-    if (count <= 4) return 'rgba(232,196,118,.72)'
-    if (count <= 7) return 'rgba(244,217,148,.90)'
+    if (count === 0) return 'rgba(255,255,255,.045)'
+    if (count <= 2) return 'rgba(232,196,118,.38)'
+    if (count <= 4) return 'rgba(232,196,118,.64)'
+    if (count <= 7) return 'rgba(244,217,148,.86)'
     return '#fff3cf'
   }
 
-  // 月份标签
   const monthLabels: Array<{ label: string; x: number }> = []
   let lastMonth = -1
   for (const d of days) {
@@ -300,19 +418,57 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
 
   const maxDay = Math.max(...days.map((d) => d.count))
   const activeDays = days.filter((d) => d.count > 0).length
+  const totalMatchesDated = days.reduce((s, d) => s + d.count, 0)
+  const avgPerActive = activeDays > 0 ? (totalMatchesDated / activeDays).toFixed(1) : '0'
+
+  // 最长连续活跃天数
+  let maxDayStreak = 0
+  let curDayStreak = 0
+  for (const d of days) {
+    if (d.future) continue
+    if (d.count > 0) {
+      curDayStreak++
+      if (curDayStreak > maxDayStreak) maxDayStreak = curDayStreak
+    } else {
+      curDayStreak = 0
+    }
+  }
+
   const picked = pickedDay ? byDay.get(pickedDay) ?? [] : []
   const pickedDate = pickedDay ? pickedDay.split('-').map(Number) : null
-
-  /*
-   * 宽度自适应：列数少时按固定格宽铺开（字大好看），
-   * 列数多时（超过容器）让外层滚动，不压缩格子。
-   */
-  const minCellTotal = LEFT + totalWeeks * (CELL + GAP)
+  const pickedWins = picked.filter((m) => m.result === 'win').length
+  const pickedLosses = picked.filter((m) => m.result === 'loss').length
 
   return (
     <div className="heatmap-wrap">
-      <div className="heatmap-caption">
-        {activeDays} 天有对局 · 单日最多 {maxDay} 局
+      <div className="chart-head heatmap-head">
+        <span className="chart-caption">近 {totalWeeks} 周出勤 · 活跃 <b>{activeDays}</b> 天</span>
+        <div className="heatmap-head-right">
+          <div className="heatmap-legend">
+            <span>少</span>
+            {[0, 2, 4, 7, 9].map((n) => (
+              <i key={n} style={{ background: colorOf(n) }} />
+            ))}
+            <span>多</span>
+          </div>
+          {pageCount > 1 && (
+            <div className="heatmap-pager-inline">
+              <button
+                type="button"
+                disabled={safePage <= 0}
+                aria-label="上一页"
+                onClick={() => setPage((v) => Math.max(0, v - 1))}
+              >‹</button>
+              <span>{safePage + 1}/{pageCount}</span>
+              <button
+                type="button"
+                disabled={safePage >= pageCount - 1}
+                aria-label="下一页"
+                onClick={() => setPage((v) => Math.min(pageCount - 1, v + 1))}
+              >›</button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="heatmap-scroll">
@@ -323,15 +479,19 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
           className="heatmap-svg"
           preserveAspectRatio="xMidYMid meet"
         >
-          {/* 星期标签 */}
           {[{ i: 1, t: '一' }, { i: 3, t: '三' }, { i: 5, t: '五' }].map(({ i, t }) => (
-            <text key={t} x={LEFT - 7} y={TOP + i * (CELL + GAP) + CELL - 8} className="heatmap-weekday" textAnchor="end">{t}</text>
+            <text
+              key={t}
+              x={LEFT - 7}
+              y={TOP + i * (CELL + GAP) + CELL / 2}
+              dominantBaseline="central"
+              className="heatmap-weekday"
+              textAnchor="end"
+            >{t}</text>
           ))}
 
-          {/* 月份标签（只显示本页范围内的） */}
           {monthLabels
-            .filter((m, i, arr) => {
-              // 按 x 换算成周数，判断是否落在本页
+            .filter((m) => {
               const wk = Math.round((m.x - LEFT) / (CELL + GAP))
               return wk >= firstWeek && wk <= lastWeek
             })
@@ -339,33 +499,36 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
               <text key={m.label + m.x} x={m.x - firstWeek * (CELL + GAP)} y={TOP - 7} className="heatmap-month">{m.label}</text>
             ))}
 
-          {/* 每天一格：未来的日期也画（淡色占位），保证网格是完整的 8 周块 */}
-          {visibleDays.map((d) => (
-            <rect
-              key={d.key}
-              x={LEFT + (d.week - firstWeek) * (CELL + GAP)}
-              y={TOP + d.weekday * (CELL + GAP)}
-              width={CELL}
-              height={CELL}
-              rx={4}
-              fill={d.future ? 'rgba(255, 255, 255, .022)' : colorOf(d.count)}
-              stroke={pickedDay === d.key ? '#fff3cf' : 'none'}
-              strokeWidth={pickedDay === d.key ? 2 : 0}
-              style={{ cursor: d.count > 0 ? 'pointer' : 'default' }}
-              onClick={() => { if (!d.future) setPickedDay((prev) => (prev === d.key ? null : d.key)) }}
-            >
-              <title>{d.future ? '' : `${d.date.getMonth() + 1}月${d.date.getDate()}日：${d.count} 局`}</title>
-            </rect>
-          ))}
+          {visibleDays.map((d) => {
+            const isPicked = pickedDay === d.key
+            const isActive = !d.future && d.count > 0
+            return (
+              <rect
+                key={d.key}
+                x={LEFT + (d.week - firstWeek) * (CELL + GAP) + 1}
+                y={TOP + d.weekday * (CELL + GAP) + 1}
+                width={CELL}
+                height={CELL}
+                rx={4}
+                className={isActive ? 'heatmap-cell is-active' : 'heatmap-cell'}
+                fill={d.future ? 'rgba(255, 255, 255, .018)' : colorOf(d.count)}
+                stroke={isPicked ? '#fff3cf' : d.future ? 'none' : d.count > 0 ? 'rgba(232,196,118,.28)' : 'rgba(255,255,255,.04)'}
+                strokeWidth={isPicked ? 1.8 : 1}
+                style={{ cursor: isActive ? 'pointer' : 'default' }}
+                onClick={() => { if (!d.future && d.count > 0) setPickedDay((prev) => (prev === d.key ? null : d.key)) }}
+              >
+                <title>{d.future ? '' : `${d.date.getMonth() + 1}月${d.date.getDate()}日：${d.count} 局${d.count > 0 ? `（${d.wins}胜${d.count - d.wins}负）` : ''}`}</title>
+              </rect>
+            )
+          })}
         </svg>
       </div>
 
-      {/* 点击后显示当天详情 */}
       {pickedDay && pickedDate && (
         <div className="heatmap-detail">
           <div className="heatmap-detail-head">
             <b>{pickedDate[1]}月{pickedDate[2]}日</b>
-            <span>{picked.length} 局</span>
+            <span>{picked.length} 局（{pickedWins}胜{pickedLosses}负）</span>
             <button type="button" className="heatmap-detail-close" aria-label="关闭" onClick={() => setPickedDay(null)}>✕</button>
           </div>
           <div className="heatmap-detail-list">
@@ -382,12 +545,6 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
                   <span className={`heatmap-game-result ${isWin ? 'win' : isLoss ? 'loss' : ''}`}>
                     {isWin ? '胜' : isLoss ? '负' : '?'}
                   </span>
-                  {/*
-                    显示起始段位（rank_before）而不是结算后段位：
-                    满级之后游戏不再显示结算段位，rank_after 会大面积为空（表现为一片「—」）；
-                    而 rank_before 每条都有填，任何时段都能正确显示。
-                    极端情况下 before 也没填，再回落到 after。
-                  */}
                   <span className="heatmap-game-rank">{displayRank(m.rankBefore) || displayRank(m.rankAfter) || '—'}</span>
                   <span className="heatmap-game-rating">{m.rating || '—'}</span>
                 </div>
@@ -397,144 +554,158 @@ function CalendarHeatmap({ matches }: { matches: Match[] }): React.JSX.Element {
         </div>
       )}
 
-      <div className="heatmap-footer">
-        <div className="heatmap-legend">
-          <span>少</span>
-          {[0, 2, 4, 7, 9].map((n) => (
-            <i key={n} style={{ background: colorOf(n) }} />
-          ))}
-          <span>多</span>
-        </div>
-        {/* 数据超过一屏时按 4 个月一页翻 */}
-        {pageCount > 1 && (
-          <div className="heatmap-pager">
-            <button
-              type="button"
-              className="heatmap-page-btn"
-              disabled={safePage <= 0}
-              aria-label="上一页"
-              onClick={() => setPage((v) => Math.max(0, v - 1))}
-            >‹</button>
-            <span className="heatmap-page-info">{safePage + 1} / {pageCount}</span>
-            <button
-              type="button"
-              className="heatmap-page-btn"
-              disabled={safePage >= pageCount - 1}
-              aria-label="下一页"
-              onClick={() => setPage((v) => Math.min(pageCount - 1, v + 1))}
-            >›</button>
-          </div>
-        )}
+      <div className="chart-foot">
+        共 <b>{totalMatchesDated}</b> 局
+        <span> · 单日最高 </span><b>{maxDay}局</b>
+        <span> · 活跃日均 </span><b>{avgPerActive}局</b>
+        <span> · 最长连打 </span><b>{maxDayStreak}天</b>
       </div>
     </div>
   )
 }
 
 /**
- * 活跃时段：24 小时时钟径向图。
- *
- * 24 个时段用柱状图怎么排都别扭（竖着窄、横着长且一半是空行），
- * 而「一天中的活跃分布」本质是周期性数据 —— 摊成环形最直观：
- * 每个时刻占 15°，扇区越长表示那小时打的局数越多，
- * 0 局的时刻只留一小截刻度，能看出「这个点从没打过」。
+ * 活跃时段：24 小时极坐标玫瑰图（带中空枢纽与悬停明细）。
  */
-function HourClock({ buckets }: { buckets: HourBucket[] }): React.JSX.Element {
+function HourClock({ buckets, matches }: { buckets: HourBucket[]; matches: Match[] }): React.JSX.Element {
+  const [hoveredHour, setHoveredHour] = useState<number | null>(null)
   const byHour = new Map(buckets.map((b) => [b.hour, b.count]))
   const counts = buckets.map((b) => b.count)
   const max = Math.max(1, ...counts)
   const total = counts.reduce((sum, n) => sum + n, 0)
 
-  /*
-   * 极坐标玫瑰图（wind rose / polar area）。
-   *
-   * 24 个时刻按 15° 均分，扇区半径表示该小时的对局数。
-   * 比柱状图更能体现"一天之内"的周期感 —— 一眼看出活动集中在哪个时段，
-   * 而不是在 24 根细柱或 24 行条形之间上下扫。
-   *
-   * 尺寸固定、居中显示：SVG 有固有宽高，外面用 flex 居中，
-   * 不随容器拉伸变形。
-   */
-  const SIZE = 340
+  if (total === 0) return <div className="chart-empty">暂无可统计的对局时段~</div>
+
+  const hourResults = new Map<number, { wins: number; losses: number }>()
+  for (const m of matches) {
+    if (m.startedAt == null) continue
+    const h = new Date(m.startedAt).getHours()
+    const entry = hourResults.get(h) ?? { wins: 0, losses: 0 }
+    if (m.result === 'win') entry.wins++
+    else if (m.result === 'loss') entry.losses++
+    hourResults.set(h, entry)
+  }
+
+  const SIZE = 316
   const cx = SIZE / 2
   const cy = SIZE / 2
-  const R_OUTER = 132         // 最外圈（最大值）半径
-  const R_GRID = [0.25, 0.5, 0.75, 1].map((r) => R_OUTER * r)
+  const R_INNER = 30
+  const R_OUTER = 128
+  const R_SPAN = R_OUTER - R_INNER
+  const R_GRID = [0.25, 0.5, 0.75, 1].map((t) => R_INNER + R_SPAN * t)
 
   const angleOf = (hour: number): number => (hour / 24) * Math.PI * 2 - Math.PI / 2
 
-  /** 一个扇区（从圆心出发，半径按比例） */
+  /** 环形扇区（从 R_INNER 向外延展） */
   const sectorPath = (hour: number, ratio: number): string => {
-    const half = (Math.PI * 2 / 24) * 0.40
+    const half = (Math.PI * 2 / 24) * 0.42
     const a0 = angleOf(hour) - half
     const a1 = angleOf(hour) + half
-    // 0 局的时段留一点最小半径，看得出"这个时刻存在但没有对局"
-    const r = Math.max(8, R_OUTER * ratio)
+    const rOut = ratio <= 0 ? R_INNER + 6 : R_INNER + Math.max(10, R_SPAN * ratio)
     const pt = (radius: number, a: number): string =>
       `${(cx + radius * Math.cos(a)).toFixed(2)},${(cy + radius * Math.sin(a)).toFixed(2)}`
     return [
-      `M${cx},${cy}`,
-      `L${pt(r, a0)}`,
-      `A${r.toFixed(2)},${r.toFixed(2)} 0 0 1 ${pt(r, a1)}`,
+      `M${pt(R_INNER, a0)}`,
+      `L${pt(rOut, a0)}`,
+      `A${rOut.toFixed(2)},${rOut.toFixed(2)} 0 0 1 ${pt(rOut, a1)}`,
+      `L${pt(R_INNER, a1)}`,
+      `A${R_INNER.toFixed(2)},${R_INNER.toFixed(2)} 0 0 0 ${pt(R_INNER, a0)}`,
       'Z'
     ].join(' ')
   }
 
-  /** 局数 → 颜色（参考图的紫→橙→黄渐变，但贴合本项目的金色系） */
   const colorOf = (count: number): string => {
-    if (count === 0) return 'rgba(255,255,255,.07)'
+    if (count === 0) return 'rgba(255,255,255,.055)'
     const t = count / max
-    if (t <= 0.25) return 'rgba(120, 100, 200, .55)'   // 少：冷紫
-    if (t <= 0.5) return 'rgba(200, 130, 160, .65)'    // 中：粉紫
-    if (t <= 0.75) return 'rgba(232, 170, 120, .78)'   // 多：橙
-    return 'rgba(244, 217, 148, .95)'                  // 最多：金
+    if (t <= 0.25) return 'rgba(120, 114, 210, .60)'
+    if (t <= 0.5) return 'rgba(196, 132, 168, .72)'
+    if (t <= 0.75) return 'rgba(232, 174, 116, .84)'
+    return 'rgba(244, 217, 148, .96)'
   }
 
   const peakHour = buckets.reduce((best, b) => (b.count > (byHour.get(best) ?? 0) ? b.hour : best), 0)
+  const peakRes = hourResults.get(peakHour)
+  const peakGames = peakRes ? peakRes.wins + peakRes.losses : 0
+  const peakWr = peakGames > 0 ? Math.round((peakRes!.wins / peakGames) * 100) : null
+
+  const activeHour = hoveredHour ?? peakHour
+  const activeCount = byHour.get(activeHour) ?? 0
+  const activeRes = hourResults.get(activeHour)
+  const activeGames = activeRes ? activeRes.wins + activeRes.losses : 0
+  const activeWr = activeGames > 0 ? Math.round((activeRes!.wins / activeGames) * 100) : null
+
+  const dayCount = Array.from({ length: 12 }, (_, i) => byHour.get(i + 6) ?? 0).reduce((s, n) => s + n, 0)
+  const nightCount = total - dayCount
 
   return (
     <div className="rose-wrap">
+      <div className="chart-head rose-head">
+        <span className="chart-caption">24 小时活跃分布 · 按开局时刻统计</span>
+        <span className="chart-meta">
+          {hoveredHour != null
+            ? `${activeHour}时：${activeCount}局${activeWr != null ? `（胜率 ${activeWr}%）` : ''}`
+            : peakWr != null
+              ? `峰值时段胜率 ${peakWr}%（${peakHour}时）`
+              : `峰值 ${peakHour} 时`}
+        </span>
+      </div>
+
       <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="rose-svg">
-        {/* 同心网格圈 */}
         {R_GRID.map((r) => (
-          <circle key={r} cx={cx} cy={cy} r={r} fill="none" stroke="rgba(255,255,255,.07)" strokeWidth="1" />
+          <circle key={r} cx={cx} cy={cy} r={r} fill="none" stroke="rgba(255,255,255,.065)" strokeWidth="1" />
         ))}
-        {/* 24 条放射网格线 */}
         {Array.from({ length: 24 }, (_, h) => {
           const a = angleOf(h)
           return (
             <line
               key={h}
-              x1={cx} y1={cy}
+              x1={cx + R_INNER * Math.cos(a)}
+              y1={cy + R_INNER * Math.sin(a)}
               x2={cx + R_OUTER * Math.cos(a)}
               y2={cy + R_OUTER * Math.sin(a)}
-              stroke="rgba(255,255,255,.05)"
+              stroke="rgba(255,255,255,.045)"
               strokeWidth="1"
             />
           )
         })}
 
-        {/* 24 个扇区 */}
         {Array.from({ length: 24 }, (_, hour) => {
           const count = byHour.get(hour) ?? 0
           const isPeak = count > 0 && hour === peakHour
+          const isHovered = hour === hoveredHour
+          const res = hourResults.get(hour)
+          const tipDetail = res && res.wins + res.losses > 0
+            ? `（${res.wins}胜${res.losses}负 · ${Math.round((res.wins / (res.wins + res.losses)) * 100)}%）`
+            : ''
           return (
             <path
               key={hour}
               d={sectorPath(hour, count / max)}
               fill={colorOf(count)}
-              stroke={isPeak ? 'rgba(255,243,207,.85)' : 'none'}
-              strokeWidth={isPeak ? 1.4 : 0}
-              style={{ cursor: count > 0 ? 'pointer' : 'default' }}
+              stroke={isHovered || isPeak ? '#fff3cf' : '#151b33'}
+              strokeWidth={isHovered ? 1.8 : isPeak ? 1.4 : 1}
+              opacity={hoveredHour != null && !isHovered && count > 0 ? 0.58 : 1}
+              style={{ cursor: count > 0 ? 'pointer' : 'default', transition: 'opacity .15s' }}
+              onMouseEnter={() => { if (count > 0) setHoveredHour(hour) }}
+              onMouseLeave={() => setHoveredHour(null)}
             >
-              <title>{`${hour} 时：${count} 局`}</title>
+              <title>{`${hour} 时：${count} 局${tipDetail}`}</title>
             </path>
           )
         })}
 
-        {/* 时刻标签：每 3 小时标一个，避免拥挤 */}
+        {/* 中心枢纽读数 */}
+        <circle cx={cx} cy={cy} r={R_INNER - 2} fill="#151b33" stroke="rgba(232,196,118,.32)" strokeWidth="1.2" />
+        <text x={cx} y={cy - 4} textAnchor="middle" dominantBaseline="central" className="rose-center-num">
+          {activeHour}时
+        </text>
+        <text x={cx} y={cy + 13} textAnchor="middle" dominantBaseline="central" className="rose-center-label">
+          {activeCount}局
+        </text>
+
         {[0, 3, 6, 9, 12, 15, 18, 21].map((hour) => {
           const a = angleOf(hour)
-          const r = R_OUTER + 20
+          const r = R_OUTER + 18
           return (
             <text
               key={hour}
@@ -542,54 +713,112 @@ function HourClock({ buckets }: { buckets: HourBucket[] }): React.JSX.Element {
               y={cy + r * Math.sin(a)}
               textAnchor="middle"
               dominantBaseline="middle"
-              className="rose-tick"
+              className={`rose-tick${hour === activeHour ? ' is-active' : ''}`}
             >{hour}时</text>
           )
         })}
-
       </svg>
 
-      <div className="rose-foot">
-        共 {total} 局 · 最活跃 <b>{peakHour} 时</b>
-        <span>（{byHour.get(peakHour) ?? 0} 局）</span>
+      <div className="chart-foot">
+        共 <b>{total}</b> 局
+        <span> · 最活跃 </span><b>{peakHour}时</b><span>（{byHour.get(peakHour) ?? 0}局）</span>
+        <span> · 日间(6-18时) </span><b>{dayCount}局</b>
+        <span> · 夜间 </span><b>{nightCount}局</b>
       </div>
     </div>
   )
 }
 
-function VBars({ buckets, unit, axisCaption, hideZero = false }: { buckets: (DurationBucket | HourBucket)[]; unit: string; axisCaption?: string; hideZero?: boolean }) {
-  if (!buckets.some((bucket) => bucket.count > 0)) return <div className="chart-empty">暂无可统计的记录</div>
-  const max = Math.max(1, ...buckets.map((b) => b.count))
+function DurationChart({ buckets, matches }: { buckets: DurationBucket[]; matches: Match[] }): React.JSX.Element {
+  const total = buckets.reduce((sum, b) => sum + b.count, 0)
+  if (total === 0) return <div className="chart-empty">暂无可统计的对局时长记录~</div>
 
-  const rows = buckets
-    .map((b, i) => ({
-      label: 'label' in b ? b.label : String((b as HourBucket).hour),
-      count: b.count,
-      index: i
-    }))
-    .filter((row) => !hideZero || row.count > 0)
+  const max = Math.max(1, ...buckets.map((b) => b.count))
+  const peak = buckets.reduce((best, b) => (b.count > best.count ? b : best), buckets[0])
+
+  const minBestSample = total >= 20 ? 3 : total >= 5 ? 2 : 1
+  const wrCandidates = buckets.filter((b) => b.count >= minBestSample && typeof b.wins === 'number')
+  const bestWr = wrCandidates.length
+    ? wrCandidates.reduce((best, b) => {
+        const bWr = (b.wins ?? 0) / b.count
+        const bestVal = (best.wins ?? 0) / best.count
+        return bWr > bestVal || (bWr === bestVal && b.count > best.count) ? b : best
+      })
+    : null
+
+  const winDurs = matches
+    .filter((m) => m.result === 'win' && m.durationSec != null && m.durationSec > 0)
+    .map((m) => m.durationSec as number)
+  const lossDurs = matches
+    .filter((m) => m.result === 'loss' && m.durationSec != null && m.durationSec > 0)
+    .map((m) => m.durationSec as number)
+  const avgWinMin = winDurs.length ? Math.round(winDurs.reduce((s, d) => s + d, 0) / winDurs.length / 60) : null
+  const avgLossMin = lossDurs.length ? Math.round(lossDurs.reduce((s, d) => s + d, 0) / lossDurs.length / 60) : null
 
   return (
-    <div className="hbars-chart">
-      {axisCaption && <div className="hbars-caption">横轴：{axisCaption}</div>}
-      <div className="hbars hbars-dense">
-        {rows.map((row) => {
-          const isEmpty = row.count === 0
+    <div className="dur-wrap">
+      <div className="dur-head">
+        <span className="dur-caption">横轴：对局时长（分钟）</span>
+        <div className="dur-legend">
+          <span><i className="dur-dot dur-dot-win" />胜局</span>
+          <span><i className="dur-dot dur-dot-loss" />负局</span>
+        </div>
+      </div>
+
+      <div className="dur-bars">
+        {buckets.map((b) => {
+          const isEmpty = b.count === 0
+          const hasSplit = typeof b.wins === 'number' || typeof b.losses === 'number'
+          const wins = b.wins ?? 0
+          const losses = b.losses ?? Math.max(0, b.count - wins)
+          const winPct = !isEmpty && hasSplit ? Math.round((wins / b.count) * 100) : null
+          const barHeightPct = isEmpty ? 0 : Math.max(8, Math.round((b.count / max) * 82))
+          const tooltip = hasSplit
+            ? `${b.label} 分钟：共 ${b.count} 局（${wins} 胜 ${losses} 负${winPct != null ? ` · 胜率 ${winPct}%` : ''}）`
+            : `${b.label} 分钟：${b.count} 局`
+
           return (
-            <div key={row.index} className={`hbar-row hbar-row-narrow${isEmpty ? ' hbar-row-empty' : ''}`}>
-              <span className="hbar-label">{row.label}</span>
-              <div className="hbar-track">
-                {!isEmpty && (
-                  <div
-                    className="hbar-fill"
-                    style={{ width: `${Math.max(3, (row.count / max) * 100)}%` }}
-                  />
+            <div key={b.label} className={`dur-col${isEmpty ? ' dur-col-empty' : ''}`} title={tooltip}>
+              <div className="dur-slot">
+                <span className="dur-val">{isEmpty ? '0' : `${b.count}局`}</span>
+                {!isEmpty ? (
+                  <div className="dur-stack" style={{ height: `${barHeightPct}%` }}>
+                    {hasSplit ? (
+                      <>
+                        {losses > 0 && <div className="dur-seg dur-seg-loss" style={{ flex: losses }} />}
+                        {wins > 0 && <div className="dur-seg dur-seg-win" style={{ flex: wins }} />}
+                      </>
+                    ) : (
+                      <div className="dur-seg dur-seg-gold" style={{ flex: 1 }} />
+                    )}
+                  </div>
+                ) : (
+                  <div className="dur-zero" />
                 )}
               </div>
-              <span className="hbar-value">{isEmpty ? '—' : `${row.count}${unit}`}</span>
+              <span className="dur-label">{b.label}</span>
+              <span
+                className={`dur-wr${winPct != null && winPct >= 60 ? ' is-high' : winPct != null && winPct < 45 ? ' is-low' : ''}`}
+              >
+                {winPct != null ? `${winPct}%胜` : '—'}
+              </span>
             </div>
           )
         })}
+      </div>
+
+      <div className="dur-foot">
+        共 <b>{total}</b> 局
+        <span> · 最集中 </span><b>{peak.label}分</b><span>（{peak.count}局）</span>
+        {bestWr && (
+          <>
+            <span> · 胜率最高 </span><b>{bestWr.label}分</b>
+            <span>（{Math.round(((bestWr.wins ?? 0) / bestWr.count) * 100)}%）</span>
+          </>
+        )}
+        {avgWinMin != null && avgLossMin != null && (
+          <span> · 胜均 {avgWinMin}分 / 负均 {avgLossMin}分</span>
+        )}
       </div>
     </div>
   )
@@ -607,6 +836,8 @@ export default function App() {
   const [celebration, setCelebration] = useState<CelebrationData | null>(null)
   /** 是否正在展示贺图 */
   const [showCelebration, setShowCelebration] = useState(false)
+  /** 是否打开战报生成弹窗 */
+  const [showBattleReport, setShowBattleReport] = useState(false)
   const [durations, setDurations] = useState<DurationBucket[]>([])
   const [hours, setHours] = useState<HourBucket[]>([])
   /** 评级分布（只含有评级的对局） */
@@ -628,8 +859,12 @@ export default function App() {
   const [seasonDatePrompt, setSeasonDatePrompt] = useState<{ seasonId: string; label: string; value: string } | null>(null)
   const [drafts, setDrafts] = useState<RecordingDraft[]>([])
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  /** 记录列表的评级筛选：空串 = 全部 */
-  const [ratingFilter, setRatingFilter] = useState<string>('')
+  /** 记录列表的多维筛选条件 */
+  const [filters, setFilters] = useState<MatchFilterCriteria>(DEFAULT_MATCH_FILTERS)
+  const [archiveName, setArchiveName] = useState<string>('main')
+  const [ignoredPatrolKeys, setIgnoredPatrolKeys] = useState<string[]>(() => loadIgnoredPatrolKeys())
+  const [patrolIndex, setPatrolIndex] = useState<number>(0)
+  const [patrolFocusTarget, setPatrolFocusTarget] = useState<EditFocusTarget | null>(null)
   const [importing, setImporting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -643,10 +878,12 @@ export default function App() {
       // 赛季：优先用设置里保存的；为空则用按时间推测的当前赛季，并写回设置，
       // 保证秒表结束时读到的是面板上正在显示的这一季。
       let season: string
+      let nextArchive = 'main'
       let starts: Record<string, number> = {}
       let ends: Record<string, number> = {}
       try {
         const s = await window.api.getSettings()
+        nextArchive = (s.archiveName ?? '').trim() || 'main'
         starts = s.seasonStarts ?? {}
         ends = s.seasonEnds ?? {}
         season = (s.recordSeason ?? '').trim() || defaultSeason(Date.now(), { starts, ends })
@@ -655,6 +892,7 @@ export default function App() {
         season = defaultSeason(Date.now())
       }
       if (version !== reloadVersion.current) return
+      setArchiveName(nextArchive)
       setSeasonStarts(starts)
       setSeasonEnds(ends)
       setCurrentSeason(season)
@@ -824,7 +1062,50 @@ export default function App() {
   }, [])
 
   const selectedDraft = drafts.find((draft) => draft.id === selectedDraftId)
-  const winRate = overview && overview.wins + overview.losses > 0 ? `${Math.round(overview.winRate * 100)}%` : '—'
+
+  const archivePrefix = `${archiveName}:`
+  const ignoredIds = new Set(
+    ignoredPatrolKeys
+      .filter((key) => key.startsWith(archivePrefix))
+      .map((key) => Number(key.slice(archivePrefix.length)))
+      .filter((id) => Number.isFinite(id))
+  )
+  const patrol = patrolMatches(matches, ignoredIds)
+  const safePatrolIdx = patrol.active.length ? Math.min(patrolIndex, patrol.active.length - 1) : 0
+  const currentPatrol = patrol.active[safePatrolIdx] ?? null
+  const activePatrolMap = new Map(patrol.active.map((item) => [item.match.id, item]))
+
+  const ignorePatrolMatch = (matchId: number) => {
+    const key = `${archivePrefix}${matchId}`
+    if (ignoredPatrolKeys.includes(key)) return
+    const next = [...ignoredPatrolKeys, key]
+    setIgnoredPatrolKeys(next)
+    saveIgnoredPatrolKeys(next)
+  }
+
+  const restoreIgnoredPatrol = () => {
+    const next = ignoredPatrolKeys.filter((key) => !key.startsWith(archivePrefix))
+    setIgnoredPatrolKeys(next)
+    saveIgnoredPatrolKeys(next)
+    setPatrolIndex(0)
+  }
+
+  const filtersActive = hasActiveMatchFilters(filters)
+  const filteredMatches = filterMatches(matches, filters)
+  const filteredOverview = filtersActive ? computeOverviewStats(filteredMatches) : null
+  const activeOverview = filteredOverview ?? overview
+  const formatWinRate = (stats?: OverviewStats | null): string =>
+    stats && stats.wins + stats.losses > 0 ? `${Math.round(stats.winRate * 100)}%` : '—'
+  const formatHours = (stats?: OverviewStats | null): string =>
+    stats?.knownDurationGames ? (stats.totalDurationSec / 3600).toFixed(1) : '—'
+  const formatAvgMin = (stats?: OverviewStats | null): string | number =>
+    stats?.avgDurationSec != null ? Math.round(stats.avgDurationSec / 60) : '—'
+  const formatAvgHp = (stats?: OverviewStats | null): string | number =>
+    stats?.avgSquadHp != null ? Math.round(stats.avgSquadHp) : '—'
+
+  const clearAllFilters = () => {
+    setFilters(DEFAULT_MATCH_FILTERS)
+  }
 
   return (
     <div className="panel-root">
@@ -888,7 +1169,9 @@ export default function App() {
           )}
         </div>
         <div className="title-actions">
+          <button className="tb-btn" title="基于本地战绩生成复盘战报或预览模拟场景" onClick={() => setShowBattleReport(true)}>战报生成</button>
           <button className="tb-btn" title="重新读取记录与统计" onClick={() => void reload()}>刷新</button>
+          <button className="tb-btn" title="桌宠设置、存档与备份" onClick={() => window.api.settingsOpen()}>设置</button>
           {/* 无边框窗口需要自定义窗口按钮；用 SVG 而非字符，避免字体差异和"看起来像汉字"的问题 */}
           <button className="tb-btn win-btn" title="最小化" aria-label="最小化" onClick={() => window.api.panelMinimize()}>
             <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
@@ -907,7 +1190,7 @@ export default function App() {
               </svg>
             )}
           </button>
-          <button className="tb-btn close" aria-label="关闭面板" onClick={() => window.close()}>✕</button>
+          <button className="tb-btn close" aria-label="收起面板" title="收起面板" onClick={() => window.api.panelToggle()}>✕</button>
         </div>
       </div>
 
@@ -915,15 +1198,43 @@ export default function App() {
       <p className="capture-hint">即时结算画面经常有遮挡、容易识别不全，不建议作为截图来源。</p>
       <p className="capture-hint">Ctrl+Shift+F8 开始/结束计时（若快捷键未被占用）。结束后截图会进入待确认草稿。</p>
 
-      {/* 总览统计 */}
-      <div className="tiles">
-        <div className="tile"><div className="tile-num">{overview?.total ?? '—'}</div><div className="tile-label">总局数</div></div>
-        <div className="tile"><div className="tile-num gold">{winRate}</div><div className="tile-label">胜率</div></div>
-        <div className="tile"><div className="tile-num">{overview?.knownDurationGames ? (overview.totalDurationSec / 3600).toFixed(1) : '—'}</div><div className="tile-label">总时长(小时)</div></div>
-        <div className="tile"><div className="tile-num">{overview?.avgDurationSec != null ? Math.round(overview.avgDurationSec / 60) : '—'}</div><div className="tile-label">平均时长(分钟)</div></div>
-        <div className="tile"><div className="tile-num">{overview?.avgSquadHp != null ? Math.round(overview.avgSquadHp) : '—'}</div><div className="tile-label">平均血量</div></div>
-        <div className="tile"><div className="tile-num win">{overview?.bestWinStreak ?? '—'}</div><div className="tile-label">最长连胜</div></div>
-        <div className="tile"><div className="tile-num loss">{overview?.bestLossStreak ?? '—'}</div><div className="tile-label">最长连败</div></div>
+      {/* 总览统计（筛选时同步计算筛选范围数据，并保留全季基准对照） */}
+      <div className={`tiles${filtersActive ? ' is-filtered' : ''}`} aria-label={filtersActive ? '当前筛选总览统计' : '总览统计'}>
+        <div className="tile">
+          <div className="tile-num">{activeOverview?.total ?? '—'}</div>
+          <div className="tile-label">总局数</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.total}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num gold">{formatWinRate(activeOverview)}</div>
+          <div className="tile-label">胜率</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatWinRate(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatHours(activeOverview)}</div>
+          <div className="tile-label">总时长(小时)</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatHours(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatAvgMin(activeOverview)}</div>
+          <div className="tile-label">平均时长(分钟)</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatAvgMin(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num">{formatAvgHp(activeOverview)}</div>
+          <div className="tile-label">平均血量</div>
+          {filtersActive && overview && <div className="tile-base">全季 {formatAvgHp(overview)}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num win">{activeOverview?.bestWinStreak ?? '—'}</div>
+          <div className="tile-label">最长连胜</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.bestWinStreak}</div>}
+        </div>
+        <div className="tile">
+          <div className="tile-num loss">{activeOverview?.bestLossStreak ?? '—'}</div>
+          <div className="tile-label">最长连败</div>
+          {filtersActive && overview && <div className="tile-base">全季 {overview.bestLossStreak}</div>}
+        </div>
       </div>
       {error && <div className="inline-error panel-message" role="alert">{error}</div>}
       {notice && <div className="inline-success panel-message" role="status">{notice}</div>}
@@ -944,45 +1255,186 @@ export default function App() {
       <div className="main-grid">
         {/* 对局列表 */}
         <div className="card list-card">
-          <div className="card-title">正式记录 <span className="muted">（点行查看详情与原图 · 数字为队伍生命）</span></div>
-          {/* 工具条：评级筛选 + 导出，和列表标题同行，不占额外大块空间 */}
-          <div className="list-toolbar">
-            <label className="filter-label" htmlFor="rating-filter">评级</label>
-            <select
-              id="rating-filter"
-              className="filter-select"
-              value={ratingFilter}
-              onChange={(e) => setRatingFilter(e.target.value)}
-            >
-              <option value="">全部</option>
-              {RATING_ORDER.map((r) => <option key={r} value={r}>{r}</option>)}
-              {/* 未评级单独一项：方便把缺评级的记录捞出来补 */}
-              <option value="__none__">未评级</option>
-            </select>
-            <button type="button" className="tb-btn" disabled={exporting || !matches.length} onClick={() => void exportCsv()}>
-              {exporting ? '正在导出…' : '导出 CSV'}
-            </button>
-          </div>
-          <div className="match-list">
-            {matches.filter((m) => {
-              if (!ratingFilter) return true
-              const rating = (m.rating ?? '').trim()
-              // 「未评级」筛选：rating 为空或只有空白的记录
-              if (ratingFilter === '__none__') return rating === ''
-              return rating === ratingFilter
-            }).map((m) => (
-              <button type="button" key={m.id} className={`match-row r-${m.result}`} onClick={() => { setDetail(m); setEditing(false) }}>
-                <span className="m-time">{fmtTime(m.startedAt ?? m.endedAt)}</span>
-                <span className={`m-badge b-${m.result}`}>{RESULT_LABEL[m.result]}</span>
-                <span className="m-dur">{fmtDur(m.durationSec)}</span>
-                {/* 队伍生命：评级可以靠筛选找，血量只能进详情看，所以列表里优先展示血量 */}
-                {m.squadHp != null
-                  ? <span className="m-hp">{m.squadHp}</span>
-                  : <span className="m-hp m-hp-none">—</span>}
-                <span className="m-lineup">{[...m.lineup, ...m.bonds].join('·') || '阵容未填写'}</span>
+          <div className="list-head">
+            <div className="list-head-title">
+              <span className="card-title">正式记录</span>
+              <span className="list-head-meta" role={filtersActive ? 'status' : undefined}>
+                {filtersActive ? (
+                  <>匹配 <b>{filteredMatches.length}</b>/{matches.length} 局 · 上方已同步</>
+                ) : (
+                  '点行查看详情 · 绿色数字为队伍生命'
+                )}
+              </span>
+            </div>
+            <div className="list-head-actions">
+              {patrol.ignored.length > 0 && (
+                <button
+                  type="button"
+                  className="filter-reset"
+                  title="恢复已忽略记录的字段巡检"
+                  onClick={restoreIgnoredPatrol}
+                >恢复巡检({patrol.ignored.length})</button>
+              )}
+              {filtersActive && (
+                <button
+                  type="button"
+                  className="filter-reset"
+                  onClick={clearAllFilters}
+                >重置</button>
+              )}
+              <button type="button" className="tb-btn tb-btn-sm" disabled={exporting || !matches.length} onClick={() => void exportCsv()}>
+                {exporting ? '正在导出…' : '导出 CSV'}
               </button>
-            ))}
+            </div>
+          </div>
+
+          <div className="list-toolbar">
+            <div className="list-toolbar-main">
+              <div className="search-box">
+                <svg className="search-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.8 10.8 L14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+                <input
+                  id="match-search"
+                  type="search"
+                  className="search-input"
+                  aria-label="搜索对局"
+                  placeholder="搜角色 / 羁绊 / 备注 / 段位"
+                  value={filters.query}
+                  onChange={(e) => setFilters((prev) => ({ ...prev, query: e.target.value }))}
+                />
+                {filters.query && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="清空搜索词"
+                    title="清空搜索词"
+                    onClick={() => setFilters((prev) => ({ ...prev, query: '' }))}
+                  >✕</button>
+                )}
+              </div>
+              <div className="filter-seg" role="group" aria-label="按胜负筛选">
+                {([
+                  ['', '全部'],
+                  ['win', '胜'],
+                  ['loss', '负']
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val || 'all'}
+                    type="button"
+                    className={filters.result === val ? 'on' : ''}
+                    onClick={() => setFilters((prev) => ({ ...prev, result: val }))}
+                  >{label}</button>
+                ))}
+              </div>
+            </div>
+
+            <div className="list-toolbar-sub">
+              <div className="filter-seg" role="group" aria-label="按模式筛选">
+                {([
+                  ['', '全模式'],
+                  ['standard', '标准'],
+                  ['overclock', '超频']
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val || 'all-mode'}
+                    type="button"
+                    className={filters.mode === val ? 'on' : ''}
+                    onClick={() => setFilters((prev) => ({ ...prev, mode: val }))}
+                  >{label}</button>
+                ))}
+              </div>
+              <select
+                id="rating-filter"
+                aria-label="按评级筛选"
+                className={`filter-select${filters.rating ? ' active' : ''}`}
+                value={filters.rating}
+                onChange={(e) => setFilters((prev) => ({ ...prev, rating: e.target.value }))}
+              >
+                <option value="">全部评级</option>
+                {RATING_ORDER.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {currentPatrol && (
+            <div className="patrol-bar" role="region" aria-label="记录巡检">
+              <div className="patrol-top">
+                <div className="patrol-title">
+                  <span className="patrol-dot" aria-hidden="true" />
+                  <strong>记录巡检</strong>
+                  <span className="patrol-count">
+                    还有 <b>{patrol.active.length}</b> 局未填全{patrol.active.length > 1 ? `（${safePatrolIdx + 1}/${patrol.active.length}）` : ''}
+                  </span>
+                </div>
+                <div className="patrol-actions">
+                  <button
+                    type="button"
+                    className="patrol-btn primary"
+                    onClick={() => {
+                      setDetail(currentPatrol.match)
+                      setEditing(true)
+                      setPatrolFocusTarget({ key: currentPatrol.missing[0]?.key ?? null, nonce: Date.now() })
+                    }}
+                  >立即补录</button>
+                  {patrol.active.length > 1 && (
+                    <button
+                      type="button"
+                      className="patrol-btn"
+                      onClick={() => setPatrolIndex((idx) => (idx + 1) % patrol.active.length)}
+                    >下一条</button>
+                  )}
+                  <button
+                    type="button"
+                    className="patrol-btn muted"
+                    title="暂不对这一局继续提示"
+                    onClick={() => ignorePatrolMatch(currentPatrol.match.id)}
+                  >忽略此局</button>
+                </div>
+              </div>
+              <div className="patrol-detail">
+                第 <b>{currentPatrol.sequence}</b> 局 · {fmtTime(currentPatrol.match.startedAt ?? currentPatrol.match.endedAt)} · 缺：
+                <span className="patrol-missing">{currentPatrol.missing.map((f) => f.label).join('、')}</span>
+              </div>
+            </div>
+          )}
+
+          <div className="match-list">
+            {filteredMatches.map((m) => {
+              const patrolItem = activePatrolMap.get(m.id)
+              const missingLabels = patrolItem?.missing.map((f) => f.label).join('、')
+              return (
+                <button
+                  type="button"
+                  key={m.id}
+                  className={`match-row r-${m.result}`}
+                  title={`${m.mode === 'overclock' ? '超频博弈' : m.mode === 'standard' ? '标准博弈' : '未知模式'}${m.rating ? ` · ${m.rating}级` : ''}${missingLabels ? ` · 缺：${missingLabels}` : ''}`}
+                  onClick={() => { setDetail(m); setEditing(false); setPatrolFocusTarget(null) }}
+                >
+                  <span className="m-time">{fmtTime(m.startedAt ?? m.endedAt)}</span>
+                  <span className={`m-badge b-${m.result}`}>{RESULT_LABEL[m.result]}</span>
+                  <span className="m-dur">{fmtDur(m.durationSec)}</span>
+                  {/* 队伍生命：评级可以靠筛选找，血量只能进详情看，所以列表里优先展示血量 */}
+                  {m.squadHp != null
+                    ? <span className="m-hp">{m.squadHp}</span>
+                    : <span className="m-hp m-hp-none">—</span>}
+                  <span className="m-lineup">{[...m.lineup, ...m.bonds].join('·') || '阵容未填写'}</span>
+                  <span className="m-tags">
+                    {m.mode === 'overclock' && <span className="m-mode-oc">超频</span>}
+                    {patrolItem && <span className="m-patrol-tag">缺{patrolItem.missing.length}项</span>}
+                  </span>
+                </button>
+              )
+            })}
             {!matches.length && <div className="list-empty"><strong>{loading ? '正在读取记录…' : '还没有正式记录'}</strong><p>结算截图先存为草稿，核对后确认保存。</p>{!loading && <button className="tb-btn" disabled={importing} onClick={() => void importScreenshot()}>导入第一张截图</button>}</div>}
+            {matches.length > 0 && !filteredMatches.length && (
+              <div className="list-empty">
+                <strong>没有符合当前筛选的对局</strong>
+                <p>试着调整搜索关键词，或放宽胜负、模式和评级条件。</p>
+                <button type="button" className="tb-btn" onClick={clearAllFilters}>清空筛选</button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -998,58 +1450,54 @@ export default function App() {
             <button className={tab === 'calendar' ? 'on' : ''} onClick={() => setTab('calendar')}>日历热力图</button>
           </div>
           <div className="tab-body">
-            {tab === 'lineup' && <WinrateBars stats={lineups} />}
-            {tab === 'bond' && <WinrateBars stats={bonds.map((b) => ({ lineup: b.bond, games: b.games, wins: b.wins, winRate: b.winRate }))} />}
+            {tab === 'lineup' && <WinrateBars stats={lineups} kind="lineup" />}
+            {tab === 'bond' && <WinrateBars stats={bonds.map((b) => ({ lineup: b.bond, games: b.games, wins: b.wins, winRate: b.winRate }))} kind="bond" />}
             {tab === 'rank' && (
               <div className="rank-tab">
                 <RankHealth matches={matches} onOpen={(m) => { setDetail(m); setEditing(false) }} />
                 <div className="rank-tab-main">
               {celebration ? (
                 /*
-                 * 已满级（A8 财富造物主 20 段）：走势图不再记录后续对局，
-                 * 改成「满级战绩卡」—— 徽章 + 关键数据 + 走势缩略 + 贺卡入口。
-                 * 段位已封顶，再画一条水平尾巴没有意义。
+                 * 已满级（A8 财富造物主 20 段）：紧凑横排徽章与数据 + 完整封顶前走势，
+                 * 无需滚到底就能一眼看全并打开满段战绩贺卡。
                  */
                 <div className="rank-max-panel">
-                  {/* 徽章区：复用贺图的官方 A8 徽章 + 放射光 + 光环 */}
-                  <div className="rank-max-hero">
-                    <div className="rank-max-rays">
-                      {Array.from({ length: 14 }, (_, i) => (
-                        <span key={i} style={{ transform: `rotate(${(180 / 14) * i}deg)`, opacity: i % 2 ? 0.4 : 0.16 }} />
-                      ))}
+                  <div className="rank-max-banner">
+                    <div className="rank-max-hero">
+                      <div className="rank-max-rays">
+                        {Array.from({ length: 12 }, (_, i) => (
+                          <span key={i} style={{ transform: `rotate(${(180 / 12) * i}deg)`, opacity: i % 2 ? 0.36 : 0.14 }} />
+                        ))}
+                      </div>
+                      <div className="rank-max-halo" />
+                      <img className="rank-max-badge-img" src={rankBadgeUrl} alt="" />
                     </div>
-                    <div className="rank-max-halo" />
-                    <img className="rank-max-badge-img" src={rankBadgeUrl} alt="" />
+
+                    <div className="rank-max-info">
+                      <div className="rank-max-title">{celebration.rankLabel} {celebration.subLevel}</div>
+                      <div className="rank-max-sub">已达最高段位 · 段位已封顶</div>
+                    </div>
+
+                    <button type="button" className="rank-max-entry" onClick={() => setShowCelebration(true)}>
+                      满段贺卡
+                    </button>
                   </div>
 
-                  <div className="rank-max-title">{celebration.rankLabel} {celebration.subLevel}</div>
-                  <div className="rank-max-sub">已 达 最 高 段 位 · 段 位 已 封 顶</div>
-
                   <div className="rank-max-stats">
-                    <div className="rank-max-stat"><b>{celebration.total}</b><span>总对局</span></div>
+                    <div className="rank-max-stat"><b>{celebration.total}</b><span>封顶前对局</span></div>
                     <div className="rank-max-stat"><b>{Math.round(celebration.winRate * 100)}%</b><span>胜率</span></div>
                     <div className="rank-max-stat"><b>{Math.round(celebration.totalDurationSec / 3600)}h</b><span>总时长</span></div>
                     <div className="rank-max-stat"><b>{celebration.bestWinStreak}</b><span>最长连胜</span></div>
                     <div className="rank-max-stat"><b>{celebration.seasonDays}</b><span>历时(天)</span></div>
                   </div>
 
-                  {/*
-                    封顶前的完整走势。
-                    满级后不继续画折线，但走过的路要保留 ——
-                    之前删掉这里导致"从 A5 打上来"的过程完全看不到。
-                  */}
                   <div className="rank-max-curve">
                     <div className="rank-max-curve-head">
                       <span>封顶前走势</span>
-                      {/* curve[0] 是合成起点，不是一局 → 局数要减 1，否则和实际条数对不上 */}
-                      <em>{Math.max(0, celebration.curve.length - 1)} 局</em>
+                      <em>{Math.max(0, celebration.curve.length - 1)} 局 · 每把涨幅</em>
                     </div>
                     <RankRibbon points={celebration.curve} compact />
                   </div>
-
-                  <button type="button" className="rank-max-entry" onClick={() => setShowCelebration(true)}>
-                    查看满段战绩贺卡
-                  </button>
                 </div>
               ) : (
                 <RankRibbon points={rank} />
@@ -1057,8 +1505,8 @@ export default function App() {
                 </div>
               </div>
             )}
-            {tab === 'duration' && <VBars buckets={durations} unit="局" axisCaption="对局时长（分钟）" />}
-            {tab === 'hour' && <HourClock buckets={hours} />}
+            {tab === 'duration' && <DurationChart buckets={durations} matches={matches} />}
+            {tab === 'hour' && <HourClock buckets={hours} matches={matches} />}
             {tab === 'rating' && <RatingBars stats={ratings} />}
             {tab === 'calendar' && <CalendarHeatmap matches={matches} />}
           </div>
@@ -1071,24 +1519,35 @@ export default function App() {
 
       {/* 单局详情 */}
       {detail && (
-        <div className="modal-mask" onClick={() => { setDetail(null); setEditing(false) }}>
+        <div className="modal-mask" onClick={() => { setDetail(null); setEditing(false); setPatrolFocusTarget(null) }}>
           <div className="modal detail-modal" role="dialog" aria-modal="true" aria-label="对局详情" onClick={(e) => e.stopPropagation()}>
             <div className="modal-title">
               第 {sequenceOf(detail)} 局 · {fmtTime(detail.endedAt)}
               <div className="title-actions">
-                <button className="tb-btn" onClick={() => setEditing(true)} disabled={editing}>修改</button>
+                <button className="tb-btn" onClick={() => { setEditing(true); setPatrolFocusTarget(null) }} disabled={editing}>修改</button>
                 <button className="tb-btn danger" onClick={() => void removeMatch(detail)} disabled={editing || deleting}>删除</button>
-                <button className="tb-btn close" onClick={() => setDetail(null)}>✕</button>
+                <button className="tb-btn close" onClick={() => { setDetail(null); setEditing(false); setPatrolFocusTarget(null) }}>✕</button>
               </div>
             </div>
             {editing ? (
-              <div className="detail-body">
-                <EditMatch match={detail} onCancel={() => setEditing(false)} onSaved={async (saved) => { setEditing(false); setDetail(saved); setNotice('修改已保存。'); await reload() }} />
+              <div className="detail-body is-editing">
+                <EditMatch match={detail} focusTarget={patrolFocusTarget} onCancel={() => { setEditing(false); setPatrolFocusTarget(null) }} onSaved={async (saved) => {
+                  setEditing(false)
+                  setPatrolFocusTarget(null)
+                  setDetail(saved)
+                  const remainingMissing = inspectMatchCompleteness(saved)
+                  const wasLastActive = patrol.active.length === 1 && patrol.active[0].match.id === saved.id && remainingMissing.length === 0
+                  setNotice(wasLastActive ? '修改已保存，巡检记录已全部补全。' : remainingMissing.length === 0 ? '修改已保存，该局字段已补全。' : '修改已保存。')
+                  await reload()
+                }} />
+                <ScreenshotPreview key={detail.id} matchId={detail.id} />
               </div>
             ) : (
             <div className="detail-body"><div className="modal-grid">
               <div><label>结果</label><span className={`b-${detail.result}`}>{RESULT_LABEL[detail.result]}</span></div>
               <div><label>时长</label>{fmtDur(detail.durationSec)}</div>
+              <div><label>开局时间</label>{detail.startedAt != null ? fmtTime(detail.startedAt) : '未记录'}</div>
+              <div><label>入库 / 结束时间</label>{fmtTime(detail.endedAt)}</div>
               <div><label>段位变化</label>{detail.rankChange ?? '—'}</div>
               <div><label>玩法模式</label>{detail.mode === 'standard' ? '标准博弈' : detail.mode === 'overclock' ? '超频博弈' : '未知'}</div>
               <div><label>结算前段位</label>{rankWithProgress(detail.rankBefore)}</div>
@@ -1107,6 +1566,7 @@ export default function App() {
       )}
       {selectedDraft && <ReviewDraft key={selectedDraft.id} draft={selectedDraft} onClose={() => setSelectedDraftId(null)} onUpdate={updateDraft} onSaved={async () => { setSelectedDraftId(null); setNotice('已确认保存，本局已计入正式记录。'); await reload() }} onDiscarded={async () => { setSelectedDraftId(null); setNotice('草稿已丢弃，未计入统计。'); await reload() }} />}
       {showCelebration && celebration && <CelebrationCard data={celebration} onClose={() => setShowCelebration(false)} />}
+      {showBattleReport && <BattleReportModal onClose={() => setShowBattleReport(false)} />}
     </div>
   )
 }

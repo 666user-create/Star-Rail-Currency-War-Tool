@@ -36,11 +36,14 @@ const TRADITIONAL: Record<string, string> = {
   對: '对', 勝: '胜', 負: '负', 敗: '败', 標: '标', 準: '准', 財: '财',
   晉: '晋', 職: '职', 級: '级', 隊: '队', 陣: '阵', 羈: '羁', 絆: '绊',
   資: '资', 訊: '讯', 環: '环', 境: '境', 策: '策', 略: '略', 頻: '频',
-  戰: '战', 績: '绩', 錄: '录', 頁: '页', 擴: '扩', 裝: '装', 置: '置'
+  戰: '战', 績: '绩', 錄: '录', 頁: '页', 擴: '扩', 裝: '装', 置: '置',
+  觸: '触', 發: '发', 賽: '赛', 歷: '历', 詳: '详', 詞: '词', 綴: '缀',
+  敵: '敌', 繼: '继', 續: '续', 確: '确', 認: '认', 値: '值', 領: '领',
+  銅: '铜', 銀: '银', 鈦: '钛', 鐵: '铁', 鋼: '钢', 鈷: '钴', 畫: '画'
 }
 
 function compact(text: string): string {
-  return text.normalize('NFKC').replace(/[對勝負敗標準財晉職級隊陣羈絆資訊環境策略頻戰績錄頁擴裝置]/g,
+  return text.normalize('NFKC').replace(/[對勝負敗標準財晉職級隊陣羈絆資訊環境策略頻戰績錄頁擴裝置觸發賽歷詳詞綴敵繼續確認値領銅銀鈦鐵鋼鈷畫]/g,
     (char) => TRADITIONAL[char] ?? char).replace(/\s+/g, '')
 }
 
@@ -75,10 +78,10 @@ function spatialSettlement(lines: ParsedLine[], width: number, height: number): 
   type Positioned = ParsedLine & { x: number; y: number }
   const positioned = lines.filter((line): line is Positioned => line.x != null && line.y != null
     && line.x >= 0 && line.y >= 0 && line.x + line.width <= width * 1.01 && line.y + line.height <= height * 1.01)
-  const lineups = positioned.filter((line) => /我的阵容|MyLineup/i.test(line.text))
+  const lineups = positioned.filter((line) => /我的[阵陈]容|MyLineup/i.test(line.text))
   const modes = positioned.filter((line) => /标准博弈|超频博弈|StandardGambit|Overclock(?:ed)?Gambit/i.test(line.text))
-  const outcomes = positioned.filter((line) => /对局胜利|对局失败|对局失利|^(?:Victory|Defeat)$/i.test(line.text))
-  const health = positioned.filter((line) => /小队生命值|SquadHP/i.test(line.text))
+  const outcomes = positioned.filter((line) => /对局胜利|对局失败|对局失利|触发晋升赛|TriggerAscensionMatch|^(?:Victory|Defeat)$/i.test(line.text))
+  const health = positioned.filter((line) => /小队生命[值直位]?|小队生[命合俞][值直位]?|SquadHP/i.test(line.text))
   if (lineups.length !== 1 || modes.length !== 1 || outcomes.length !== 1 || health.length !== 1 || readHp(lines) == null) return false
   const lineup = lineups[0], mode = modes[0], outcome = outcomes[0], hp = health[0]
   // 页脚漏读时，必须同时证实左侧结果区、右侧阵容区与其上方生命栏。
@@ -106,15 +109,16 @@ function detectPage(lines: ParsedLine[], width: number, height: number): OcrPage
   // 明确的历史标记优先于下一页或空间布局，避免历史详情被当成当前结算。
   if (/战绩详情|对局记录|MatchHistory|RecordDetails/i.test(text)
     || (/20\d{2}[.·•/年-]\d{1,2}[.·•/月-]\d{1,2}/.test(text) && /收藏|Favorite/i.test(text))) return 'history'
-  const hasLineup = /我的阵容|MyLineup/i.test(text)
+  const hasLineup = /我的[阵陈]容|MyLineup/i.test(text)
   // Windows OCR 会把英文大写 I 读成小写 l；只在已知界面标签中容错。
-  const hasContext = /投资环境|投资策略|羁绊(?:信息|资讯)|[Il]nvestmentEnvironment|[Il]nvestmentStrategy|Bond[Il]nformation/i.test(text)
+  const hasContext = /投资环境|投资策略|^投负策略$|羁绊(?:信息|资讯)|本局奇遇|主角光环|词缀列表|敌方信息|晋升等级|[Il]nvestmentEnvironment|[Il]nvestmentStrategy|Bond[Il]nformation|ProtagonistHalo|AffixList|AscensionLevel/im.test(text)
+  // 「触发晋升赛」也属于明确的结算状态，不需要右侧胜负文案配合
   const hasModeAndOutcome = /标准博弈|超频博弈|StandardGambit|Overclock(?:ed)?Gambit/i.test(text)
-    && /对局胜利|对局失败|对局失利|Victory|Defeat/i.test(text)
+    && /对局胜利|对局失败|对局失利|触发晋升赛|TriggerAscensionMatch|Victory|Defeat/i.test(text)
   const hasSettlementNavigation = lines.some((line) =>
-    /下一页|返回货币战争|NextPage|ReturntoCurrencyWars/i.test(line.text)
+    /下一页|上一页|返回货币战争|NextPage|PreviousPage|ReturntoCurrencyWars/i.test(line.text)
     && (line.y == null || height <= 0 || line.y > height * 0.6))
-  if (hasLineup && (hasContext || hasModeAndOutcome) && hasSettlementNavigation) return 'settlement'
+  if (hasSettlementNavigation && ((hasLineup && (hasContext || hasModeAndOutcome)) || (hasContext && hasModeAndOutcome))) return 'settlement'
   if (spatialSettlement(lines, width, height)) return 'settlement'
   return 'unknown'
 }
@@ -124,14 +128,18 @@ interface Rank { tier: string; level: number; label: string }
 function readRanks(text: string): Rank[] {
   const ranks: Rank[] = []
   // 仅保留已核对过的游戏职级名称，不能套用其他游戏的通用段位。
-  const chinese = /((?:财富)?造物主|资本帝王|投资大师|紫金)(\d{1,3})(?!\d)/g
+  // 完整阶梯（低→高）：黑铁 → 青铜 → 翠钢 → 钴银 → 冰钛 → 紫金 → 投资大师 → 资本帝王 → 财富造物主
+  const chinese = /((?:财富)?造物主|资本帝王|投资大师|紫金|冰钛|钴银|翠钢|青铜|黑铁)(\d{1,3})(?!\d)/g
   for (const match of text.matchAll(chinese)) {
     const tier = /造物主/.test(match[1]) ? '财富造物主' : match[1]
     ranks.push({ tier, level: Number(match[2]), label: `${tier}${Number(match[2])}` })
   }
-  const english = /(WealthCreator|AmethystGold)(\d{1,3})(?!\d)/gi
+  const english = /(WealthCreator|MonarchofCapital|InvestmentMaster|AmethystGold)(\d{1,3})(?!\d)/gi
   for (const match of text.matchAll(english)) {
-    const tier = match[1].toLowerCase() === 'wealthcreator' ? '财富造物主' : '紫金'
+    const key = match[1].toLowerCase()
+    const tier = key === 'wealthcreator' ? '财富造物主'
+      : key === 'monarchofcapital' ? '资本帝王'
+        : key === 'investmentmaster' ? '投资大师' : '紫金'
     ranks.push({ tier, level: Number(match[2]), label: `${tier}${Number(match[2])}` })
   }
   return ranks
@@ -143,19 +151,38 @@ function uniqueRank(text: string): Rank | null {
   return unique.size === 1 ? [...unique.values()][0] : null
 }
 
-function readHp(lines: ParsedLine[]): number | null {
-  const anchors = lines.filter((line) => /小队生命值|SquadHP/i.test(line.text))
+/**
+ * 读小队生命值。
+ *
+ * OCR 常把「值」认成「直/位」，把「生命」认成「生俞/生命合」，
+ * 繁体「隊」也要兼容。allowShortLabel 允许只出现「生命值」而漏掉「小队」前缀
+ * （历史页/窄栏截图会这样），此时要求整行文本更严格一些，避免误抓别的数字。
+ */
+function readHp(lines: ParsedLine[], allowShortLabel = false): number | null {
+  const anchorPattern = allowShortLabel
+    ? /(?:小[队隊])?生命[值直位]?|小[队隊]生[命合俞][值直位]?|SquadHP/i
+    : /小[队隊]生命[值直位]?|小[队隊]生[命合俞][值直位]?|SquadHP/i
+  const anchors = lines.filter((line) => anchorPattern.test(line.text))
   if (anchors.length !== 1) return null
-  const match = rowFrom(anchors[0], lines).match(/(?:小队生命值|SquadHP)[^\d]{0,5}(\d{1,3})(?!\d)/i)
+  const row = rowFrom(anchors[0], lines)
+  const extractPattern = allowShortLabel
+    ? /(?:(?:小[队隊])?生命[值直位]?|小[队隊]生[命合俞][值直位]?|SquadHP)[^\d]{0,12}(\d{1,3})(?!\d)/i
+    : /(?:小[队隊]生命[值直位]?|小[队隊]生[命合俞][值直位]?|SquadHP)[^\d]{0,12}(\d{1,3})(?!\d)/i
+  const match = row.match(extractPattern)
   return match ? Number(match[1]) : null
 }
 
 function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegions | undefined {
   if (document.width <= 0 || document.height <= 0) return undefined
-  const lineup = lines.find((line) => /我的阵容|MyLineup/i.test(line.text))
-  const bonds = lines.find((line) => /羁绊(?:信息|资讯)|Bond[Il]nformation/i.test(line.text))
-  const investment = lines.find((line) => /投资环境|[Il]nvestmentEnvironment/i.test(line.text))
-  const hp = lines.find((line) => /小队生命值|SquadHP/i.test(line.text))
+  const lineup = lines.find((line) => /我的[阵陈]容|MyLineup/i.test(line.text))
+  const bonds = lines.find((line) => /羁绊(?:信息|资讯)|本局奇遇|Bond[Il]nformation/i.test(line.text))
+  const investment = lines.find((line) => /投资环境|投资策略|^投负策略$|主角光环|[Il]nvestmentEnvironment|[Il]nvestmentStrategy|ProtagonistHalo/i.test(line.text))
+  const hp = lines.find((line) => /小队生命[值直位]?|小队生[命合俞][值直位]?|SquadHP/i.test(line.text))
+  // 评级区域要用「对局胜利/失败」和「标准/超频博弈」两个锚点夹出来
+  const outcome = lines.find((line) => /对局胜利|对局失败|对局失利|触发晋升赛|TriggerAscensionMatch|^(?:Victory|Defeat)$/i.test(line.text)
+    && (line.x == null || lineup?.x == null || line.x + line.width / 2 < lineup.x))
+  const mode = lines.find((line) => /标准博弈|超频博弈|StandardGambit|Overclock(?:ed)?Gambit/i.test(line.text)
+    && (line.x == null || lineup?.x == null || line.x < lineup.x))
   /*
    * 识别区域右边界。
    *
@@ -199,6 +226,21 @@ function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegion
     vision.bonds = region(bonds.x - document.width * 0.005, bonds.y + bonds.height + document.height * 0.006,
       right, lineup.y - document.height * 0.008)
   }
+  /*
+   * 评级区域（像素级评级识别的兜底搜索范围）。
+   *
+   * 评级文字在结算界面左栏、位于「对局胜利/失败」下方、「标准/超频博弈」上方。
+   * OCR 认不出 SSS/SS/S 这类大字形时，用这块区域再做一次像素模板比对。
+   * 缺少锚点时干脆不给区域，让识别器自己在整张图上找，避免框错。
+   */
+  if (lineup?.x != null || (outcome?.y != null && mode?.y != null)) {
+    const ratingLeft = mode?.x != null ? mode.x : outcome?.x != null ? outcome.x - document.width * 0.07 : document.width * 0.10
+    const ratingRight = lineup?.x != null ? lineup.x - document.width * 0.01 : document.width * 0.40
+    const ratingTop = outcome?.y != null ? outcome.y + outcome.height + document.height * 0.005 : document.height * 0.20
+    const ratingBottom = mode?.y != null ? mode.y - document.height * 0.02 : document.height * 0.56
+    const ratingBox = region(ratingLeft, ratingTop, ratingRight, ratingBottom)
+    if (ratingBox) vision.rating = ratingBox
+  }
   // 羁绊数量不做识别（已移除），不再收集数字词区域。
   return Object.values(vision).some(Boolean) ? vision : undefined
 }
@@ -220,7 +262,9 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
     warnings.push('未识别为货币战争结算或战绩页，胜负和职级请手动填写。')
     return { text: rawText, pageKind, fields, warnings }
   }
+  // 赛季按画面里出现的完整标题判定，不做日期/版本推断
   if (lines.some((line) => line.text.includes('零和博弈'))) fields.season = '零和博弈'
+  else if (lines.some((line) => line.text.includes('入画奇航'))) fields.season = '入画奇航'
 
   const modeLines = lines.filter((line) => /标准博弈|超频博弈|StandardGambit|Overclock(?:ed)?Gambit/i.test(line.text))
   const modes = new Set(modeLines.map((line) => /超频博弈|Overclock(?:ed)?Gambit/i.test(line.text) ? 'overclock' : 'standard'))
@@ -234,11 +278,35 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
   }
 
   const regions = (document.regions ?? []).map((entry) => ({ ...entry, parsed: entry.lines.map(parseLine) }))
-  const hpValues = [readHp(lines), ...regions.filter((entry) => entry.kind === 'header').map((entry) => readHp(entry.parsed))]
-    .filter((value): value is number => value != null)
-  const uniqueHp = new Set(hpValues)
-  if (uniqueHp.size === 1) fields.squadHp = hpValues[0]
-  else if (uniqueHp.size > 1) warnings.push('生命值的多次识别结果不一致，已留空，请按原图核对。')
+  /*
+   * 生命值多来源投票。
+   *
+   * 历史坑：整页识别常把「小队生命值 63」旁边的心形图标黏成数字（读成 863），
+   * 而分区识别（header-neutral）没有图标干扰、读得更准。旧逻辑「结果不一致就留空」
+   * 会把本来能读对的局次也丢掉。
+   *
+   * 现在：值一致直接采用；不一致时优先信「neutral 变体」且至少出现 2 次的那个，
+   * 否则仍留空并提示人工核对 —— 宁可空着，也不写错血量。
+   */
+  const hpCandidates: Array<{ value: number; neutral: boolean }> = []
+  const fullHp = readHp(lines, false)
+  if (fullHp != null) hpCandidates.push({ value: fullHp, neutral: false })
+  for (const entry of regions.filter((item) => item.kind === 'header')) {
+    const val = readHp(entry.parsed, true)
+    if (val != null) hpCandidates.push({ value: val, neutral: entry.variant === 'header-neutral' })
+  }
+  const plausibleHp = hpCandidates.filter((item) => item.value >= 0 && item.value <= 200)
+  const activeHp = plausibleHp.length > 0 ? plausibleHp : hpCandidates
+  const uniqueHp = new Set(activeHp.map((item) => item.value))
+  if (uniqueHp.size === 1) {
+    fields.squadHp = activeHp[0].value
+  } else if (uniqueHp.size > 1) {
+    const neutralHit = activeHp.find((item) => item.neutral)
+    const counts = new Map<number, number>()
+    for (const item of activeHp) counts.set(item.value, (counts.get(item.value) ?? 0) + 1)
+    if (neutralHit && (counts.get(neutralHit.value) ?? 0) >= 2) fields.squadHp = neutralHit.value
+    else warnings.push('生命值的多次识别结果不一致，已留空，请按原图核对。')
+  }
 
   const lineupHeading = lines.find((line) => /我的阵容|MyLineup/i.test(line.text))
   const outcomeLines = lines.filter((line) => {
@@ -301,12 +369,19 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
 
   const ratingTitles = lines.filter((line) => /对局胜利|对局失败|对局失利|触发晋升赛|TriggerAscensionMatch|^(?:Victory|Defeat)$/i.test(line.text))
   const ratings = new Set<string>(fields.rating ? [fields.rating] : [])
+  // 左栏右边界：有阵容标题时以它为界，否则退化为屏宽 45%，避免无锚点时整块评级被丢弃
+  const leftBoundX = lineupHeading?.x ?? (document.width > 0 ? document.width * 0.45 : null)
   for (const region of regions.filter((entry) => entry.kind === 'rating')) {
     for (const line of region.parsed) {
-      if (!/^(?:SSS|SS|S|A|B|C)$/i.test(line.text) || line.x == null || line.y == null || lineupHeading?.x == null) continue
-      if (line.x + line.width / 2 >= lineupHeading.x || line.y > document.height * 0.75) continue
+      if (!/^(?:SSS|SS|S|A|B|C)$/i.test(line.text) || line.x == null || line.y == null || leftBoundX == null) continue
+      if (line.x + line.width / 2 >= leftBoundX || line.y > document.height * 0.75) continue
       const ratingY = line.y
-      if (!ratingTitles.some((title) => title.y != null && ratingY > title.y + title.height)) continue
+      // 有「胜负/晋升」标题时，评级必须落在标题下方；标题漏读时只按屏幕纵向区间兜底
+      if (ratingTitles.length > 0) {
+        if (!ratingTitles.some((title) => title.y != null && ratingY > title.y + title.height)) continue
+      } else if (ratingY < document.height * 0.16 || ratingY > document.height * 0.65) {
+        continue
+      }
       ratings.add(line.text.toUpperCase())
     }
   }
@@ -338,4 +413,11 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
   const extraText = regions.filter((entry) => entry.parsed.length > 0)
     .map((entry) => `[局部识别·${entry.kind === 'rating' ? '评分' : entry.kind === 'header' ? '职级与生命' : '羁绊数字'}]\n${entry.lines.map((line) => line.text).join('\n')}`)
   return { text: [rawText, ...extraText].join('\n'), pageKind, fields, warnings, vision: visionRegions(document, lines) }
+}
+
+/** 解析手动粘贴的结算/对局记录识别文字，供桌面端与 Web 端共用。 */
+export function parsePastedOcrText(text: string): OcrAnalysis {
+  const trimmed = text.trim()
+  const lines = trimmed ? trimmed.split(/\r?\n/).map((line) => ({ text: line, words: [] })) : []
+  return parseOcrResult({ text: trimmed, width: 1920, height: 1080, lines })
 }

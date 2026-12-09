@@ -31,6 +31,8 @@ export interface ImageRegion { x: number; y: number; width: number; height: numb
 export interface VisionRegions {
   lineup?: ImageRegion
   bonds?: ImageRegion
+  /** 结算界面「评级」文字所在的归一化区域，供像素级评级识别兜底。 */
+  rating?: ImageRegion
 }
 export interface OcrAnalysis {
   text: string
@@ -53,7 +55,7 @@ export interface RecordingDraft {
   warnings: string[]
   error: string | null
 }
-export type DraftInput = RecordFields & { endedAt: number; durationSec: number | null }
+export type DraftInput = RecordFields & { endedAt: number; startedAt?: number | null; durationSec: number | null }
 
 export interface OverviewStats {
   total: number
@@ -148,6 +150,10 @@ export interface CelebrationData {
 export interface DurationBucket {
   label: string
   count: number
+  /** 该时长档内的胜局数（时长分布图按胜负分栏着色用） */
+  wins?: number
+  /** 该时长档内的负局数 */
+  losses?: number
 }
 
 export interface HourBucket {
@@ -240,6 +246,30 @@ export interface TrayMenuState {
 }
 export type TrayMenuAction = 'toggle-pet' | 'toggle-quiet' | 'open-panel' | 'open-settings' | 'quit'
 
+export type BattleReportScenario =
+  | 'real'
+  | 'sim-slump'
+  | 'sim-starter'
+  | 'sim-grind'
+  | 'sim-overclock'
+  | 'sim-dominance'
+  | 'sim-unbeaten'
+
+export interface BattleReport {
+  title: string
+  headline: string
+  highlights: string[]
+  lineupAdvice: string[]
+  nextGoal: string
+  chimeraQuote: string
+  scenario: BattleReportScenario
+  isSimulated: boolean
+  engineLabel: string
+  generatedAt: number
+  matchCount: number
+  seasonLabel: string
+}
+
 export interface PetApi {
   listMatches(limit?: number, season?: string | null): Promise<Match[]>
   getMatch(id: number): Promise<Match | null>
@@ -268,6 +298,8 @@ export interface PetApi {
   importClipboardImage(): Promise<RecordingDraft | null>
   canPasteImage(): Promise<boolean>
   recognizeDraft(id: string): Promise<RecordingDraft>
+  /** 从粘贴的识别文字重新解析草稿字段（桌面端与 Web 端共用） */
+  recognizeDraftWithText(id: string, ocrText: string): Promise<RecordingDraft>
   replaceDraftScreenshot(id: string): Promise<RecordingDraft>
   /** 用剪贴板图片替换草稿截图并重新识别 */
   replaceDraftWithClipboard(id: string): Promise<RecordingDraft>
@@ -310,6 +342,8 @@ export interface PetApi {
   onSettingsChanged(listener: (settings: AppSettings) => void): () => void
   petVisibility(): Promise<boolean>
   onPetVisibility(listener: (visible: boolean) => void): () => void
+  /** GPU 进程回收/重启后，主进程通知桌宠唤醒渲染重绘 */
+  onPetRecover?(listener: (info: { reason: string }) => void): () => void
   petHide(): void
   petShow(): void
   sprite(): Promise<string | null>
@@ -348,6 +382,8 @@ export interface PetApi {
   onTrayMenuState(listener: (state: TrayMenuState) => void): () => void
   trayMenuAction(action: TrayMenuAction): void
   trayMenuClose(): void
+  /** 基于本地战绩或模拟场景生成复盘战报 */
+  generateBattleReport(options?: { season?: string | null; scenario?: BattleReportScenario }): Promise<BattleReport>
 }
 
 /** 版本检查结果 */

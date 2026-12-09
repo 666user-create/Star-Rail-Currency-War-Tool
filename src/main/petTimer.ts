@@ -133,11 +133,19 @@ export class PetTimerController {
       this.notifyLayout()
     })
     win.webContents.on('did-fail-load', (_event, code, description) => console.error('[timer-load]', code, description))
+    let reloadAttempts = 0
+    win.webContents.on('did-finish-load', () => { reloadAttempts = 0 })
     win.webContents.on('render-process-gone', (_event, details) => {
       this.ready = false
       win.hide()
       this.notifyLayout()
       console.error('[timer-gone]', details.reason)
+      if (details.reason === 'clean-exit' || reloadAttempts >= 3) return
+      const delay = 1000 * 2 ** reloadAttempts
+      reloadAttempts++
+      setTimeout(() => {
+        if (!win.isDestroyed()) this.loadPage(win, 'timer')
+      }, delay)
     })
     win.on('closed', () => {
       this.window = null

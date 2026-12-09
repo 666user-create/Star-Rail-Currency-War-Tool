@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppSettings, DraftInput, PetApi, PetBubbleView, RecordingChange } from '../shared/types'
+import type { AppSettings, BattleReportScenario, DraftInput, PetApi, PetBubbleView, RecordingChange } from '../shared/types'
 
 const api: PetApi = {
   listMatches: (limit?: number, season?: string | null) => ipcRenderer.invoke('record:list', limit, season),
@@ -26,6 +26,7 @@ const api: PetApi = {
   importClipboardImage: () => ipcRenderer.invoke('draft:paste'),
   canPasteImage: () => ipcRenderer.invoke('draft:can-paste'),
   recognizeDraft: (id: string) => ipcRenderer.invoke('draft:recognize', id),
+  recognizeDraftWithText: (id: string, ocrText: string) => ipcRenderer.invoke('draft:recognize-text', id, ocrText),
   replaceDraftScreenshot: (id: string) => ipcRenderer.invoke('draft:replace', id),
   replaceDraftWithClipboard: (id: string) => ipcRenderer.invoke('draft:replace-paste', id),
   captureDraft: (id: string) => ipcRenderer.invoke('draft:capture', id),
@@ -74,6 +75,11 @@ const api: PetApi = {
     ipcRenderer.on('pet:visibility', handler)
     return () => ipcRenderer.removeListener('pet:visibility', handler)
   },
+  onPetRecover: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, info: { reason: string }): void => listener(info)
+    ipcRenderer.on('pet:recover', handler)
+    return () => ipcRenderer.removeListener('pet:recover', handler)
+  },
   petHide: () => ipcRenderer.send('pet:hide'),
   petShow: () => ipcRenderer.send('pet:show'),
   sprite: () => ipcRenderer.invoke('pet:sprite'),
@@ -118,7 +124,9 @@ const api: PetApi = {
     return () => ipcRenderer.removeListener('tray:state', handler)
   },
   trayMenuAction: (action) => ipcRenderer.send('tray:action', action),
-  trayMenuClose: () => ipcRenderer.send('tray:action', 'close')
+  trayMenuClose: () => ipcRenderer.send('tray:action', 'close'),
+  generateBattleReport: (options?: { season?: string | null; scenario?: BattleReportScenario }) =>
+    ipcRenderer.invoke('report:generate', options)
 }
 
 contextBridge.exposeInMainWorld('api', api)
