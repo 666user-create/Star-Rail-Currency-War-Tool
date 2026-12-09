@@ -171,17 +171,15 @@ function RatingBars({ stats }: { stats: RatingBucket[] }): React.JSX.Element {
         {labels.map((label) => {
           const item = byLabel.get(label)
           const count = item?.count ?? 0
-          const wins = item?.wins ?? 0
           const ratio = item?.ratio ?? 0
           const tone = toneOf(label)
           const isEmpty = count === 0
           const pct = Math.round(ratio * 100)
-          const wrPct = count > 0 ? Math.round((wins / count) * 100) : 0
           return (
             <div
               key={label}
               className={`hbar-row hbar-row-rating${isEmpty ? ' hbar-row-empty' : ''}`}
-              title={isEmpty ? `${label}：0 局` : `${label}：${count} 局（占比 ${pct}% · ${wins} 胜 ${count - wins} 负 · 胜率 ${wrPct}%）`}
+              title={isEmpty ? `${label}：0 局` : `${label}：${count} 局（占比 ${pct}%）`}
             >
               <span className="hbar-label hbar-label-tier" style={{ color: isEmpty ? undefined : tone.text }}>{label}</span>
               <div className="hbar-track">
@@ -203,7 +201,6 @@ function RatingBars({ stats }: { stats: RatingBucket[] }): React.JSX.Element {
                   <>
                     <span className="hbar-main">{count}局</span>
                     <span className="hbar-pct">{pct}%</span>
-                    <span className={`hbar-wr${wrPct >= 80 ? ' is-win' : wrPct < 50 ? ' is-loss' : ''}`}>{wrPct}%胜</span>
                   </>
                 )}
               </div>
