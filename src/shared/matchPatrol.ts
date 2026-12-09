@@ -60,9 +60,7 @@ export function inspectMatchCompleteness(match: Match): PatrolMissingField[] {
   if (!(match.rating ?? '').trim()) {
     missing.push({ key: 'rating', label: '评级' })
   }
-  if (!String(match.rankAfter ?? '').trim()) {
-    missing.push({ key: 'rankAfter', label: '结算后段位' })
-  }
+  // 结算后段位不参与巡检：未填属正常情况，只保留「格式有误」这一种异常判定。
   if (!isRankFormatValid(match.rankBefore) || !isRankFormatValid(match.rankAfter)) {
     missing.push({ key: 'rankFormat', label: '段位格式有误' })
   }

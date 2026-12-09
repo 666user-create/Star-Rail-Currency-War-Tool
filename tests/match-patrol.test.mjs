@@ -54,7 +54,6 @@ test('detects all missing required/patrolled fields clearly', () => {
     '时长',
     '血量',
     '评级',
-    '结算后段位',
     '阵容',
     '羁绊'
   ])
