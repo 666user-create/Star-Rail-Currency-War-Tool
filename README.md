@@ -4,6 +4,13 @@
 
 仓库镜像：[GitHub](https://github.com/666user-create/Star-Rail-Currency-War-Tool) · [Gitee](https://gitee.com/qq2746993199qq/star-rail-currency-war-tool)
 
+## 分支说明
+
+| 分支 | 用途 |
+|---|---|
+| `master` | **桌面端主分支**。Windows 桌宠 + 战绩面板的完整实现，`npm run dist` 可直接打包出安装包 |
+| `web` | **Web 服务端（便捷开发用）**。云端网页版，`npm run dev` 启动本地服务，供网页端快速开发调试，不含桌面端打包链路 |
+
 桌宠说怪话，附加对战记录能力：
 
 - **桌宠**：点击说话（"老板~"式吐槽）、拖动、右键菜单、开始/结束对局记录、一键启动游戏
