@@ -378,9 +378,13 @@ test('支持入画奇航赛季与全段位识别', () => {
 })
 
 test('从截图左上角识别对局时间作为结束时间', () => {
-  // 带年份的完整格式
+  // 带年份的完整格式（日期 + 时间）
   const full = parseOcrResult(settlement([line('2026-12-09 22:30', 60, 40)]))
   assert.equal(full.endedAt, new Date(2026, 11, 9, 22, 30).getTime())
+
+  // 真实截图格式：全角点/中点分隔、数字间有空格、只含日期不含时间
+  const real = parseOcrResult(settlement([line('2026 ． 1 2 · 1 1', 60, 40)]))
+  assert.equal(real.endedAt, new Date(2026, 11, 11, 0, 0, 0).getTime())
 
   // 无年份时按当前年份补全
   const nowYear = new Date().getFullYear()

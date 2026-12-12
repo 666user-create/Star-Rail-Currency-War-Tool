@@ -247,27 +247,61 @@ function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegion
 
 /**
  * 从截图文字中识别左上角的对局时间，作为结束时间。
- * 兼容「2026-12-09 22:30」「2026/12/09 22:30」「12月9日 22:30」「12-09 22:30」等格式；
- * 无年份时按当前年份补全。优先取坐标靠上的行（截图左上角）。
+ *
+ * 实际截图左上角的日期格式（经 OCR 实测）为「2026 ． 1 2 · 1 1」：
+ * - 分隔符是全角点「．」和中点「·」，不是半角横线
+ * - 数字间有空格（「1 2」表示 12），匹配前先压缩
+ * - 只显示日期、不含时间，时间部分可选
+ *
+ * 兼容「2026-12-09 22:30」「2026/12/09」「2026．12·11」「12月11日」「12-09 22:30」等格式；
+ * 无年份时按当前年份补全；只识别到日期时时间取 00:00。优先取坐标靠上的行。
  */
 function readEndedAt(lines: ParsedLine[], now: number): number | null {
-  const full = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[ ]?(\d{1,2}):(\d{2})/
-  const short = /(?<!\d)(1[0-2]|0?[1-9])[-/.月](\d{1,2})日?[ ]?(2[0-3]|[01]\d|\d):(\d{2})/
+  // 分隔符：半角/全角的横线、斜线、点、中点，以及中文「年」「月」
+  const sep = '[-/.．·年月]'
+  // 日期 + 时间：2026-12-09 22:30
+  const fullRe = new RegExp(`(20\\d{2})\\s*${sep}\\s*(\\d{1,2})\\s*${sep}\\s*(\\d{1,2})日?\\s*${sep}?\\s*(\\d{1,2}):(\\d{2})`)
+  // 仅日期：2026-12-09
+  const dateRe = new RegExp(`(20\\d{2})\\s*${sep}\\s*(\\d{1,2})\\s*${sep}\\s*(\\d{1,2})(?!\\d)`)
+  // 无年份短格式（月 分隔 日，可选时间）
+  const shortRe = new RegExp(`(?<!\\d)(1[0-2]|0?[1-9])\\s*${sep}\\s*(3[01]|[12]\\d|0?[1-9])(?:日)?(?:\\s*${sep}?\\s*(\\d{1,2}):(\\d{2}))?`)
   const nowYear = new Date(now).getFullYear()
   const positioned = lines.filter((line) => line.y != null).sort((a, b) => (a.y ?? 0) - (b.y ?? 0))
   const ordered = positioned.length > 0 ? positioned : lines
 
   for (const line of ordered) {
-    const text = line.text
-    const m = full.exec(text)
-    if (m) {
-      const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]))
+    // OCR 把「12」读成「1 2」，先压缩数字间空格再匹配
+    const collapsed = line.text.replace(/(\d)\s+(\d)/g, '$1$2')
+
+    // 日期 + 时间
+    const full = fullRe.exec(collapsed)
+    if (full) {
+      const date = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), Number(full[4]), Number(full[5]))
       if (!Number.isNaN(date.getTime())) return date.getTime()
     }
-    const m2 = short.exec(text)
-    if (m2) {
-      const date = new Date(nowYear, Number(m2[1]) - 1, Number(m2[2]), Number(m2[3]), Number(m2[4]))
-      if (!Number.isNaN(date.getTime())) return date.getTime()
+
+    // 仅日期（含年份）
+    const dateOnly = dateRe.exec(collapsed)
+    if (dateOnly) {
+      const month = Number(dateOnly[2])
+      const day = Number(dateOnly[3])
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const date = new Date(Number(dateOnly[1]), month - 1, day, 0, 0, 0)
+        if (!Number.isNaN(date.getTime())) return date.getTime()
+      }
+    }
+
+    // 无年份短格式
+    const short = shortRe.exec(collapsed)
+    if (short) {
+      const month = Number(short[1])
+      const day = Number(short[2])
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const hour = short[3] ? Number(short[3]) : 0
+        const minute = short[4] ? Number(short[4]) : 0
+        const date = new Date(nowYear, month - 1, day, hour, minute, 0)
+        if (!Number.isNaN(date.getTime())) return date.getTime()
+      }
     }
   }
   return null
