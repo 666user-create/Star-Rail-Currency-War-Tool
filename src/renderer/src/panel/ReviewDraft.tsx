@@ -127,7 +127,8 @@ export default function ReviewDraft({ draft, onClose, onUpdate, onSaved, onDisca
     if (locked) return
     setError('')
     // 导入草稿默认按确认入库时的当前时间入库；秒表计时草稿保留冻结结束时间
-    const endedAt = draft.startedAt == null ? Date.now() : draft.endedAt
+    // 导入草稿优先用截图左上角识别到的结束时间，未识别到才用当前时间；开始时间由用户自行填写。
+  const endedAt = draft.startedAt == null ? (draft.endedAt > 0 ? draft.endedAt : Date.now()) : draft.endedAt
     const startedAt = form.startedAt.trim() ? new Date(form.startedAt).getTime() : null
     const durationMin = form.durationUnknown ? null : Number(form.durationMin)
     // 内部统一存秒；分钟输入换算成秒（允许一位小数分钟）

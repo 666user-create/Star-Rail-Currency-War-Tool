@@ -38,6 +38,8 @@ export interface OcrAnalysis {
   text: string
   pageKind: OcrPageKind
   fields: Partial<RecordFields>
+  /** 从截图左上角识别到的对局结束时间（毫秒）；未识别为 null */
+  endedAt: number | null
   warnings: string[]
   vision?: VisionRegions
 }

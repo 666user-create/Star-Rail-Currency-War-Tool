@@ -246,6 +246,34 @@ function visionRegions(document: OcrDocument, lines: ParsedLine[]): VisionRegion
 }
 
 /**
+ * 从截图文字中识别左上角的对局时间，作为结束时间。
+ * 兼容「2026-12-09 22:30」「2026/12/09 22:30」「12月9日 22:30」「12-09 22:30」等格式；
+ * 无年份时按当前年份补全。优先取坐标靠上的行（截图左上角）。
+ */
+function readEndedAt(lines: ParsedLine[], now: number): number | null {
+  const full = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[ ]?(\d{1,2}):(\d{2})/
+  const short = /(?<!\d)(1[0-2]|0?[1-9])[-/.月](\d{1,2})日?[ ]?(2[0-3]|[01]\d|\d):(\d{2})/
+  const nowYear = new Date(now).getFullYear()
+  const positioned = lines.filter((line) => line.y != null).sort((a, b) => (a.y ?? 0) - (b.y ?? 0))
+  const ordered = positioned.length > 0 ? positioned : lines
+
+  for (const line of ordered) {
+    const text = line.text
+    const m = full.exec(text)
+    if (m) {
+      const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]))
+      if (!Number.isNaN(date.getTime())) return date.getTime()
+    }
+    const m2 = short.exec(text)
+    if (m2) {
+      const date = new Date(nowYear, Number(m2[1]) - 1, Number(m2[2]), Number(m2[3]), Number(m2[4]))
+      if (!Number.isNaN(date.getTime())) return date.getTime()
+    }
+  }
+  return null
+}
+
+/**
  * 只从可解释的文字和同行区域生成候选，不用评级、生命值或图标数字猜胜负。
  * Windows OCR 没有提供可校准的置信度，因此不制造“百分之多少正确”的数值。
  */
@@ -257,10 +285,11 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
   const pageKind = detectPage(lines, document.width, document.height)
   const fields: Partial<RecordFields> = {}
   const warnings = [...(document.warnings ?? [])]
+  const endedAt = readEndedAt(lines, Date.now())
 
   if (pageKind === 'unknown') {
     warnings.push('未识别为货币战争结算或战绩页，胜负和职级请手动填写。')
-    return { text: rawText, pageKind, fields, warnings }
+    return { text: rawText, pageKind, fields, warnings, endedAt }
   }
   // 赛季按画面里出现的完整标题判定，不做日期/版本推断
   if (lines.some((line) => line.text.includes('零和博弈'))) fields.season = '零和博弈'
@@ -412,7 +441,7 @@ export function parseOcrResult(document: OcrDocument): OcrAnalysis {
 
   const extraText = regions.filter((entry) => entry.parsed.length > 0)
     .map((entry) => `[局部识别·${entry.kind === 'rating' ? '评分' : entry.kind === 'header' ? '职级与生命' : '羁绊数字'}]\n${entry.lines.map((line) => line.text).join('\n')}`)
-  return { text: [rawText, ...extraText].join('\n'), pageKind, fields, warnings, vision: visionRegions(document, lines) }
+  return { text: [rawText, ...extraText].join('\n'), pageKind, fields, warnings, vision: visionRegions(document, lines), endedAt }
 }
 
 /** 解析手动粘贴的结算/对局记录识别文字，供桌面端与 Web 端共用。 */

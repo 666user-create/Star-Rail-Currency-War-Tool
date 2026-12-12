@@ -377,3 +377,22 @@ test('支持入画奇航赛季与全段位识别', () => {
   assert.equal(res.fields.rankBefore, '冰钛5')
 })
 
+test('从截图左上角识别对局时间作为结束时间', () => {
+  // 带年份的完整格式
+  const full = parseOcrResult(settlement([line('2026-12-09 22:30', 60, 40)]))
+  assert.equal(full.endedAt, new Date(2026, 11, 9, 22, 30).getTime())
+
+  // 无年份时按当前年份补全
+  const nowYear = new Date().getFullYear()
+  const short = parseOcrResult(settlement([line('12-09 22:30', 60, 40)]))
+  assert.equal(short.endedAt, new Date(nowYear, 11, 9, 22, 30).getTime())
+
+  // 中文格式
+  const cn = parseOcrResult(settlement([line('12月9日 22:30', 60, 40)]))
+  assert.equal(cn.endedAt, new Date(nowYear, 11, 9, 22, 30).getTime())
+
+  // 没有时间时保持 null
+  const none = parseOcrResult(settlement())
+  assert.equal(none.endedAt, null)
+})
+

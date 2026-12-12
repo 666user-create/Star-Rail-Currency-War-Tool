@@ -632,6 +632,7 @@ async function recognizeDraft(id: string): Promise<RecordingDraft> {
     const result = await recognizeRecord(draft.screenshotPath, path.join(app.getPath('userData'), 'image-templates'))
     return recordingStore.update(id, {
       status: 'review', pageKind: result.pageKind, ocrText: result.text, error: null,
+      endedAt: result.endedAt ?? draft.endedAt,
       fields: { ...blankRecordFields(draft), ...result.fields },
       warnings: [...new Set([...result.warnings, ...duplicateWarnings(draft)])]
     })
